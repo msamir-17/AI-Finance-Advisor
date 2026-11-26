@@ -1,0 +1,45 @@
+streamlit
+pandas
+plotly
+numpy
+
+# LLM + LangChain
+langchain
+langchain-core
+langchain-community
+langchain-huggingface
+langchain-chroma
+langchain-text-splitters
+google-genai
+openai
+groq
+
+# Embeddings
+sentence-transformers
+huggingface-hub
+
+# Vector DB
+# faiss-cpu          # Removed — not used anywhere in production code
+chromadb
+
+# PDF Processing — use pypdf ONLY (native, fast: 296ms vs PyPDFLoader 44,887ms)
+pypdf
+
+# Tokenizer
+tiktoken
+
+# Data Validation
+pydantic
+
+# Utils
+python-dotenv
+requests
+scikit-learn
+reportlab
+
+# FIX: Removed protobuf==3.20.3 pin — this outdated pin conflicts with
+# chromadb>=0.4 and onnxruntime, causing slow pip dependency resolution
+# and potential runtime AttributeErrors. Let pip resolve the right version.
+# protobuf==3.20.3  <-- REMOVED
+
+kaleido

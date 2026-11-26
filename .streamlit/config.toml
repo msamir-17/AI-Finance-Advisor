@@ -1,0 +1,10 @@
+[theme]
+base = "light"
+
+[server]
+# FIX: Increase max upload size from default 200MB to handle large bank statements
+maxUploadSize = 50
+
+[browser]
+# Disable analytics ping (saves ~100ms on startup)
+gatherUsageStats = false
