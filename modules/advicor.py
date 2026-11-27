@@ -147,32 +147,43 @@ class TransactionBatch(BaseModel):
 
 # ── LLM helpers ───────────────────────────────────────────────────────────────
 
+def _pid_index(pid: str) -> int:
+    try:
+        return int(pid.split("_")[-1])
+    except Exception:
+        return 999999
+
+
 def get_finance_advice(user_query: str, vectorstore, first_page_text: str = "") -> str:
     """
     Generate financial advice/answers using RAG.
     Includes automatic Groq fallback on Mistral 429 Rate Limit and compact context assembly.
     """
     # 1. Similarity search on the vectorstore
-    hits = vectorstore.similarity_search(user_query, k=4)
+    hits = vectorstore.similarity_search(user_query, k=6)
 
     # 2. Extract parent IDs from hits
     parent_map = getattr(vectorstore, "parent_map", {})
     parent_ids = list(dict.fromkeys([h.metadata.get("parent_id") for h in hits if h.metadata.get("parent_id")]))
 
-    # 3. If query asks about identity / account info, guarantee first page (p_0) is present
+    # 3. Guarantee first page (p_0) for account/overview queries, and include all pages for small statements
     q_lower = user_query.lower()
     is_account_query = any(k in q_lower for k in [
         "name", "holder", "account", "ifsc", "branch", "bank",
         "address", "micr", "period", "who", "customer", "balance"
     ])
-    if is_account_query:
-        if "p_0" in parent_map and "p_0" not in parent_ids:
-            parent_ids.insert(0, "p_0")
-        parent_ids = parent_ids[:2]
-    else:
-        parent_ids = parent_ids[:3]
+    is_broad_txn_query = any(k in q_lower for k in [
+        "all", "list", "every", "transactions", "statement", "summary", "month", "total"
+    ])
 
-    # 4. Assemble context from in-memory parent_map (instant, 0.00ms, no Chroma crash)
+    if parent_map and (len(parent_map) <= 4 or is_broad_txn_query):
+        parent_ids = sorted(parent_map.keys(), key=_pid_index)[:6]
+    else:
+        if is_account_query and "p_0" in parent_map and "p_0" not in parent_ids:
+            parent_ids.insert(0, "p_0")
+        parent_ids = sorted(parent_ids[:4], key=_pid_index)
+
+    # 4. Assemble context from in-memory parent_map in chronological page order
     context_blocks = []
     if is_account_query and first_page_text:
         context_blocks.append(first_page_text)
@@ -191,13 +202,21 @@ def get_finance_advice(user_query: str, vectorstore, first_page_text: str = "") 
     if not context_blocks:
         return "I couldn't find any relevant data in the statement to answer that."
 
-    # Cap context size (~8000 chars) to stay well within free-tier TPM rate limits
-    context_text = "\n---\n".join(context_blocks)[:8000]
+    # Cap context size (~14000 chars) to preserve multi-page statement tables
+    context_text = "\n---\n".join(context_blocks)[:14000]
 
-    # 5. Build and run chain
+    # 5. Build and run chain with strict balance-math verification
     template = """You are a Senior Financial Auditor.
-Answer the user query accurately and directly using the bank statement data below.
-If the information (such as account holder name, account number, or amount) is present in the context, state it clearly.
+Answer the user query accurately and directly using ONLY the bank statement data below.
+
+CRITICAL ACCURACY RULES:
+1. NEVER guess whether a transaction is a Deposit (+) or Withdrawal (-) from keywords (such as PAYTM, ADD-MONEY, GOOGLEPAY) or spacing.
+2. ALWAYS verify the sign using the running balance math:
+   - If Balance AFTER the transaction > Balance BEFORE it -> it is a Deposit/Credit (+).
+   - If Balance AFTER the transaction < Balance BEFORE it -> it is a Withdrawal/Debit (-).
+   - Double-check: prev_balance + amount == new_balance (for +) or prev_balance - amount == new_balance (for -).
+3. If a transaction row has no date printed, carry forward the date from the row above it.
+4. Preserve exact amounts and balances from the statement. Do not invent or alter numbers.
 
 Context:
 {context}
@@ -339,6 +358,30 @@ async def run_parallel_extraction(text_batches):
     return [item for sublist in results for item in sublist]
 
 
+def _reconcile_debit_credit_with_balance(transactions, opening_balance: float = 0.0):
+    """Verify and auto-correct debit vs credit on each row using running balance math."""
+    prev_balance = opening_balance if opening_balance > 0 else None
+    for txn in transactions:
+        bal = float(getattr(txn, "balance", 0.0) or 0.0)
+        debit = float(getattr(txn, "debit", 0.0) or 0.0)
+        credit = float(getattr(txn, "credit", 0.0) or 0.0)
+        if prev_balance is not None and bal > 0:
+            # Only reconcile when exactly one side is populated (avoid touching split rows)
+            if (debit > 0) != (credit > 0):
+                amt = debit if debit > 0 else credit
+                fits_credit = abs((prev_balance + amt) - bal) < 0.05
+                fits_debit = abs((prev_balance - amt) - bal) < 0.05
+                if fits_credit and not fits_debit:
+                    txn.credit = amt
+                    txn.debit = 0.0
+                elif fits_debit and not fits_credit:
+                    txn.debit = amt
+                    txn.credit = 0.0
+        if bal > 0:
+            prev_balance = bal
+    return transactions
+
+
 def get_detailed_report(opening_balance, closing_balance, first_page_text, raw_docs):
     start_time = time.perf_counter()
 
@@ -350,6 +393,7 @@ def get_detailed_report(opening_balance, closing_balance, first_page_text, raw_d
     text_batches = [full_text[i:i+25000] for i in range(0, len(full_text), 25000)]
 
     all_txns = asyncio.run(run_parallel_extraction(text_batches))
+    all_txns = _reconcile_debit_credit_with_balance(all_txns, opening_balance)
 
     # FIX BUG 8: Use local classify_transaction instead of LLM for categories
     # This is 0.1ms per transaction vs ~200ms per transaction via LLM
