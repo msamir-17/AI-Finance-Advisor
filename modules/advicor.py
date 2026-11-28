@@ -95,7 +95,8 @@ def _split_preserving_transactions(text: str, max_chars: int = 2400) -> list[str
 
 
 def _extract_json_object(text: str) -> str:
-    """Strip markdown fences and extract the outermost JSON object."""
+    """Strip markdown fences, extract outermost JSON object, and repair missing closing ]}/} if complete."""
+    import json
     cleaned = (text or "").strip()
     if "```" in cleaned:
         start_fence = cleaned.find("```")
@@ -106,9 +107,23 @@ def _extract_json_object(text: str) -> str:
                 inner = inner[4:].strip()
             cleaned = inner
     first = cleaned.find("{")
+    if first != -1:
+        cleaned = cleaned[first:]
+    try:
+        json.loads(cleaned)
+        return cleaned
+    except Exception:
+        pass
     last = cleaned.rfind("}")
-    if first != -1 and last > first:
-        return cleaned[first:last + 1]
+    if last > 0:
+        sliced = cleaned[:last + 1]
+        for suffix in ("", "}", "]}"):
+            candidate = sliced + suffix
+            try:
+                json.loads(candidate)
+                return candidate
+            except Exception:
+                continue
     return cleaned
 
 
@@ -192,9 +207,13 @@ def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False
                 text = (resp.choices[0].message.content or "").strip()
                 if not text:
                     raise RuntimeError(f"Groq model {model_id} returned empty content.")
-                if not json_mode:
-                    _CACHED_GROQ_MODEL = model_id
-                return _extract_json_object(text) if json_mode else text
+                if json_mode:
+                    import json
+                    extracted = _extract_json_object(text)
+                    json.loads(extracted)  # Validate JSON; falls back to next model if invalid
+                    return extracted
+                _CACHED_GROQ_MODEL = model_id
+                return text
             except Exception as e:
                 last_err = e
                 err_str = str(e).lower()
@@ -205,8 +224,12 @@ def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False
                         + "\n\nIMPORTANT: Return ONLY a valid JSON object with no markdown or extra text."
                     )
                     continue
-                # Move to next candidate model on empty content, 404, rate-limit, or context limit
-                if any(k in err_str for k in ["empty content", "404", "model_not_found", "does not exist", "429", "rate_limit", "context_length_exceeded", "reduce the length"]):
+                # Move to next candidate model on empty content, invalid JSON, 404, rate-limit, or context limit
+                if any(k in err_str for k in [
+                    "empty content", "404", "model_not_found", "does not exist",
+                    "429", "rate_limit", "context_length_exceeded", "reduce the length",
+                    "expecting", "unterminated", "extra data", "jsondecodeerror",
+                ]) or isinstance(e, ValueError):
                     if _CACHED_GROQ_MODEL == model_id:
                         _CACHED_GROQ_MODEL = None
                     break
