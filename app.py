@@ -46,48 +46,12 @@ for k, v in _defaults.items():
 
 
 def inject_styles():
-    # FIX BUG 7: Use cached CSS — no disk read on every rerun
     css = get_cached_css()
-    theme = st.session_state.get("theme", "dark")
-    if theme == "light":
-        css += """
-        :root {
-            --bg: #f0f2f8 !important;
-            --bg-secondary: #e8eaf0 !important;
-            --surface: #ffffff !important;
-            --surface-hover: #f8f9fc !important;
-            --surface-elevated: #ffffff !important;
-            --surface-2: #f8f9fc !important;
-            --surface-3: #f1f3f9 !important;
-            --border: rgba(0,0,0,0.07) !important;
-            --border-strong: rgba(0,0,0,0.13) !important;
-            --text-primary: #111827 !important;
-            --text-secondary: #4b5563 !important;
-            --text-muted: #9ca3af !important;
-            --shadow-xs: 0 1px 2px rgba(0,0,0,0.05), 0 1px 3px rgba(0,0,0,0.04) !important;
-            --shadow-sm: 0 2px 8px rgba(0,0,0,0.06), 0 1px 3px rgba(0,0,0,0.04) !important;
-            --shadow-md: 0 4px 20px rgba(0,0,0,0.08), 0 2px 8px rgba(0,0,0,0.04) !important;
-            --shadow-lg: 0 8px 40px rgba(0,0,0,0.10), 0 4px 16px rgba(0,0,0,0.06) !important;
-            --shadow-accent: 0 4px 20px rgba(99,102,241,0.15) !important;
-        }
-        [data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 {
-            color: rgba(255,255,255,0.45) !important;
-        }
-        [data-testid="stSidebar"] * {
-            color: #8892a4 !important;
-        }
-        [data-testid="stSidebar"] .stRadio label:has(input:checked) {
-            color: #c7d2fe !important;
-        }
-        """
-
-    # FIX BUG 4: Google Fonts injected as non-blocking <link> tags, NOT @import.
-    # @import inside <style> is render-blocking — browsers pause ALL rendering.
-    # <link rel="preconnect"> + <link rel="stylesheet"> loads fonts in parallel.
+    # Non-blocking Google Fonts load
     font_preload = """
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
     """
     st.markdown(font_preload, unsafe_allow_html=True)
     st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
@@ -95,38 +59,24 @@ def inject_styles():
 
 
 # ── Page Config ───────────────────────────────────────────────────────────────
-st.set_page_config(page_title="AI Finance Advisor", page_icon="💰", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="FinSmart AI", page_icon="💰", layout="wide", initial_sidebar_state="expanded")
 inject_styles()
-# ── CSS — Premium Fintech Dashboard (Stripe/Razorpay/CRED style) ──────────────
 
-
-# ── Theme helpers ─────────────────────────────────────────────────────────────
-def set_theme(theme: str):
-    st.session_state.theme = theme
-    st.rerun()
-
-_PLOTLY_DARK = {
+# ── Plotly theme: clean white/grey ────────────────────────────────────────────
+_PLOTLY_THEME = {
     "paper_bgcolor": "rgba(0,0,0,0)", "plot_bgcolor": "rgba(0,0,0,0)",
-    "font": {"color": "#f0f2f8", "family": "Inter, sans-serif"},
-    "xaxis": {"gridcolor": "rgba(255,255,255,0.06)", "linecolor": "rgba(255,255,255,0.1)"},
-    "yaxis": {"gridcolor": "rgba(255,255,255,0.06)", "linecolor": "rgba(255,255,255,0.1)"},
-    "legend": {"bgcolor": "rgba(0,0,0,0)", "font": {"color": "#9ca3af"}},
+    "font": {"color": "#111111", "family": "Inter, sans-serif"},
+    "xaxis": {"gridcolor": "#e0e0e0", "linecolor": "#cccccc"},
+    "yaxis": {"gridcolor": "#e0e0e0", "linecolor": "#cccccc"},
+    "legend": {"bgcolor": "rgba(0,0,0,0)", "font": {"color": "#444444"}},
 }
-_PLOTLY_LIGHT = {
-    "paper_bgcolor": "rgba(0,0,0,0)", "plot_bgcolor": "rgba(0,0,0,0)",
-    "font": {"color": "#111827", "family": "Inter, sans-serif"},
-    "xaxis": {"gridcolor": "rgba(0,0,0,0.06)", "linecolor": "rgba(0,0,0,0.1)"},
-    "yaxis": {"gridcolor": "rgba(0,0,0,0.06)", "linecolor": "rgba(0,0,0,0.1)"},
-    "legend": {"bgcolor": "rgba(0,0,0,0)", "font": {"color": "#4b5563"}},
-}
-_COLOR_PALETTE = ["#6366f1", "#3b82f6", "#10b981", "#f59e0b", "#f43f5e", "#a855f7", "#06b6d4", "#ec4899"]
+_COLOR_PALETTE = ["#111111", "#444444", "#1a7f4b", "#b91c1c", "#1d4ed8", "#92400e", "#555555", "#888888"]
 
 def get_plotly_theme():
-    return _PLOTLY_LIGHT if st.session_state.get("theme", "dark") == "light" else _PLOTLY_DARK
+    return _PLOTLY_THEME
 
 def update_plotly_layout(fig):
-    theme = get_plotly_theme()
-    fig.update_layout(**theme)
+    fig.update_layout(**_PLOTLY_THEME)
     return fig
 
 # ── UI Helpers ────────────────────────────────────────────────────────────────
@@ -221,37 +171,16 @@ if st.session_state.get("voice_nav") is not None:
     st.session_state.voice_nav  = None
 
 # ── Header ────────────────────────────────────────────────────────────────────
-with st.container():
-    if st.session_state.get("sidebar_collapsed"):
-        expand_col, header_col1, header_col2 = st.columns([0.4, 3, 1])
-        with expand_col:
-            if st.button(">>", key="expand_sidebar", help="Expand sidebar"):
-                st.session_state.sidebar_collapsed = False
-                st.rerun()
-    else:
-        header_col1, header_col2 = st.columns([3, 1])
-
-    with header_col1:
-        st.markdown("""
-        <div style="margin-bottom: 1.5rem;">
-            <h1 style="font-size: 28px; font-weight: 800; letter-spacing: -0.03em; margin-bottom: 4px;">
-                👋 Welcome back
-            </h1>
-            <p style="font-size: 14px; color: var(--text-muted); margin: 0;">
-                Upload your bank statement · ask questions · track spending · forecast the future
-            </p>
-        </div>
-        """, unsafe_allow_html=True)
-    with header_col2:
-        st.markdown("""
-        <div style="display:flex;justify-content:flex-end;align-items:center;gap:12px;margin-top:8px;">
-            <div style="text-align:right;">
-                <div style="font-size:13px;font-weight:600;color:var(--text-primary);">John Doe</div>
-                <div style="font-size:11px;color:var(--text-muted);">Personal Account</div>
-            </div>
-            <div style="width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#6366f1,#a855f7);display:flex;align-items:center;justify-content:center;font-size:16px;color:white;font-weight:700;">JD</div>
-        </div>
-        """, unsafe_allow_html=True)
+st.markdown("""
+<div style="margin-bottom:1.5rem;padding-bottom:1rem;border-bottom:1px solid #e0e0e0;">
+    <h1 style="font-size:24px;font-weight:700;letter-spacing:-0.02em;color:#111111;margin:0 0 4px 0;">
+        Financial Advisor
+    </h1>
+    <p style="font-size:13px;color:#888888;margin:0;">
+        Upload your bank statement — ask questions, track spending, forecast the future.
+    </p>
+</div>
+""", unsafe_allow_html=True)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # SIDEBAR
@@ -260,25 +189,14 @@ voice_file = None
 with st.sidebar:
     # Branding header
     st.markdown("""
-    <div style="display:flex;align-items:center;gap:12px;margin-bottom:20px;">
-        <div style="width:40px;height:40px;border-radius:12px;background:linear-gradient(135deg,#6366f1,#a855f7);display:flex;align-items:center;justify-content:center;font-size:20px;box-shadow:0 4px 12px rgba(99,102,241,0.25);">💰</div>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid #e0e0e0;">
+        <div style="width:36px;height:36px;border-radius:8px;background:#111111;display:flex;align-items:center;justify-content:center;font-size:17px;">💰</div>
         <div>
-            <div style="font-size:16px;font-weight:800;color:#f0f2f8;letter-spacing:-0.02em;">FinSmart AI</div>
-            <div style="font-size:11px;color:#8892a4;margin-top:2px;">Personal Finance Advisor</div>
+            <div style="font-size:15px;font-weight:700;color:#111111;letter-spacing:-0.02em;">FinSmart AI</div>
+            <div style="font-size:11px;color:#888888;margin-top:1px;">Finance Advisor</div>
         </div>
     </div>
     """, unsafe_allow_html=True)
-
-    # Theme toggle
-    theme_col1, theme_col2 = st.columns([1, 1])
-    with theme_col1:
-        st.markdown('<div style="font-size:12px;color:#8892a4;padding-top:6px;">🌗 Theme</div>', unsafe_allow_html=True)
-    with theme_col2:
-        is_light = st.toggle("", value=st.session_state.theme == "light", key="theme_toggle", label_visibility="collapsed")
-        new_theme = "light" if is_light else "dark"
-        if new_theme != st.session_state.theme:
-            st.session_state.theme = new_theme
-            st.rerun()
 
     st.markdown("<div style='margin: 12px 0;'></div>", unsafe_allow_html=True)
     st.header("📂  Upload Center")
