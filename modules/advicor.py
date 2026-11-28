@@ -91,19 +91,16 @@ def _extract_json_object(text: str) -> str:
     return cleaned
 
 
-def _pick_groq_chat_model(client, json_mode: bool = False) -> str:
-    """Dynamically pick an available text-generation model from the user's Groq account."""
-    global _CACHED_GROQ_MODEL
-    if not json_mode and _CACHED_GROQ_MODEL:
-        return _CACHED_GROQ_MODEL
-
+def _get_groq_candidate_models(client, json_mode: bool = False) -> list[str]:
+    """Return ordered list of available Groq text-generation models (non-reasoning first)."""
     preferred = (
         [
             "llama-3.3-70b-versatile",
-            "openai/gpt-oss-120b",
-            "qwen/qwen3-32b",
             "meta-llama/llama-4-scout-17b-16e-instruct",
             "llama-3.1-8b-instant",
+            "qwen/qwen3-32b",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
         ]
         if json_mode
         else [
@@ -120,22 +117,31 @@ def _pick_groq_chat_model(client, json_mode: bool = False) -> str:
             m.id for m in client.models.list().data
             if not any(bad in m.id.lower() for bad in ["whisper", "guard", "tts", "playai", "distil-whisper"])
         ]
-        for p in preferred:
-            if p in available:
-                if not json_mode:
-                    _CACHED_GROQ_MODEL = p
-                return p
-        if available:
-            if not json_mode:
-                _CACHED_GROQ_MODEL = available[0]
-            return available[0]
+        ordered = [p for p in preferred if p in available]
+        for m in available:
+            if m not in ordered:
+                ordered.append(m)
+        if ordered:
+            return ordered
     except Exception:
         pass
-    return "llama-3.3-70b-versatile" if json_mode else "openai/gpt-oss-120b"
+    return preferred
+
+
+def _pick_groq_chat_model(client, json_mode: bool = False) -> str:
+    """Dynamically pick an available text-generation model from the user's Groq account."""
+    global _CACHED_GROQ_MODEL
+    if not json_mode and _CACHED_GROQ_MODEL:
+        return _CACHED_GROQ_MODEL
+    candidates = _get_groq_candidate_models(client, json_mode=json_mode)
+    chosen = candidates[0]
+    if not json_mode:
+        _CACHED_GROQ_MODEL = chosen
+    return chosen
 
 
 def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False) -> str:
-    """Call Groq chat completions with dynamic model resolution and JSON fallback."""
+    """Call Groq chat completions with automatic model fallback and JSON extraction."""
     global _CACHED_GROQ_MODEL
     from groq import Groq
     api_key = os.getenv("GROQ_API_KEY")
@@ -143,41 +149,48 @@ def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False
         raise RuntimeError("GROQ_API_KEY not found in .env")
     client = Groq(api_key=api_key.strip())
 
-    model_id = _pick_groq_chat_model(client, json_mode=json_mode)
-    use_json_format = json_mode
-    prompt_to_send = prompt_text
+    candidates = _get_groq_candidate_models(client, json_mode=json_mode)
+    if not json_mode and _CACHED_GROQ_MODEL and _CACHED_GROQ_MODEL in candidates:
+        candidates = [_CACHED_GROQ_MODEL] + [c for c in candidates if c != _CACHED_GROQ_MODEL]
 
-    for attempt in range(3):
-        try:
-            kwargs = {
-                "model": model_id,
-                "messages": [{"role": "user", "content": prompt_to_send}],
-                "temperature": temperature,
-            }
-            if use_json_format:
-                kwargs["response_format"] = {"type": "json_object"}
-            resp = client.chat.completions.create(**kwargs)
-            if not json_mode:
-                _CACHED_GROQ_MODEL = model_id
-            text = (resp.choices[0].message.content or "").strip()
-            if not text:
-                raise RuntimeError(f"Groq model {model_id} returned empty content.")
-            return _extract_json_object(text) if json_mode else text
-        except Exception as e:
-            err_str = str(e).lower()
-            if ("404" in err_str or "model_not_found" in err_str or "does not exist" in err_str) and attempt < 2:
-                _CACHED_GROQ_MODEL = None
-                model_id = _pick_groq_chat_model(client, json_mode=json_mode)
-                continue
-            if use_json_format and ("json_validate_failed" in err_str or "failed to validate json" in err_str or "empty content" in err_str):
-                # Retry without strict response_format and extract JSON from raw output
-                use_json_format = False
-                prompt_to_send = (
-                    prompt_text
-                    + "\n\nIMPORTANT: Return ONLY a valid JSON object with no markdown or extra text."
-                )
-                continue
-            raise
+    last_err = None
+    for model_id in candidates[:4]:
+        use_json_format = json_mode
+        prompt_to_send = prompt_text
+        for _ in range(2):
+            try:
+                kwargs = {
+                    "model": model_id,
+                    "messages": [{"role": "user", "content": prompt_to_send}],
+                    "temperature": temperature,
+                }
+                if use_json_format:
+                    kwargs["response_format"] = {"type": "json_object"}
+                resp = client.chat.completions.create(**kwargs)
+                text = (resp.choices[0].message.content or "").strip()
+                if not text:
+                    raise RuntimeError(f"Groq model {model_id} returned empty content.")
+                if not json_mode:
+                    _CACHED_GROQ_MODEL = model_id
+                return _extract_json_object(text) if json_mode else text
+            except Exception as e:
+                last_err = e
+                err_str = str(e).lower()
+                if use_json_format and ("json_validate_failed" in err_str or "failed to validate json" in err_str):
+                    use_json_format = False
+                    prompt_to_send = (
+                        prompt_text
+                        + "\n\nIMPORTANT: Return ONLY a valid JSON object with no markdown or extra text."
+                    )
+                    continue
+                # Move to next candidate model on empty content, 404, or rate-limit
+                if any(k in err_str for k in ["empty content", "404", "model_not_found", "does not exist", "429", "rate_limit"]):
+                    if _CACHED_GROQ_MODEL == model_id:
+                        _CACHED_GROQ_MODEL = None
+                    break
+                raise
+    if last_err:
+        raise last_err
     return ""
 
 
