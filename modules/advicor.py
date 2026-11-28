@@ -73,20 +73,48 @@ def _gemini_generate(prompt_text: str, schema=None, temperature: float = 0):
     raise last_err
 
 
-def _pick_groq_chat_model(client) -> str:
+def _extract_json_object(text: str) -> str:
+    """Strip markdown fences and extract the outermost JSON object."""
+    cleaned = (text or "").strip()
+    if "```" in cleaned:
+        start_fence = cleaned.find("```")
+        end_fence = cleaned.rfind("```")
+        if end_fence > start_fence:
+            inner = cleaned[start_fence + 3:end_fence].strip()
+            if inner.lower().startswith("json"):
+                inner = inner[4:].strip()
+            cleaned = inner
+    first = cleaned.find("{")
+    last = cleaned.rfind("}")
+    if first != -1 and last > first:
+        return cleaned[first:last + 1]
+    return cleaned
+
+
+def _pick_groq_chat_model(client, json_mode: bool = False) -> str:
     """Dynamically pick an available text-generation model from the user's Groq account."""
     global _CACHED_GROQ_MODEL
-    if _CACHED_GROQ_MODEL:
+    if not json_mode and _CACHED_GROQ_MODEL:
         return _CACHED_GROQ_MODEL
 
-    preferred = [
-        "llama-3.1-8b-instant",
-        "llama-3.3-70b-versatile",
-        "meta-llama/llama-4-scout-17b-16e-instruct",
-        "qwen/qwen3-32b",
-        "openai/gpt-oss-20b",
-        "openai/gpt-oss-120b",
-    ]
+    preferred = (
+        [
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-120b",
+            "qwen/qwen3-32b",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "llama-3.1-8b-instant",
+        ]
+        if json_mode
+        else [
+            "llama-3.1-8b-instant",
+            "llama-3.3-70b-versatile",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "qwen/qwen3-32b",
+            "openai/gpt-oss-20b",
+            "openai/gpt-oss-120b",
+        ]
+    )
     try:
         available = [
             m.id for m in client.models.list().data
@@ -94,18 +122,20 @@ def _pick_groq_chat_model(client) -> str:
         ]
         for p in preferred:
             if p in available:
-                _CACHED_GROQ_MODEL = p
+                if not json_mode:
+                    _CACHED_GROQ_MODEL = p
                 return p
         if available:
-            _CACHED_GROQ_MODEL = available[0]
+            if not json_mode:
+                _CACHED_GROQ_MODEL = available[0]
             return available[0]
     except Exception:
         pass
-    return "openai/gpt-oss-120b"
+    return "llama-3.3-70b-versatile" if json_mode else "openai/gpt-oss-120b"
 
 
 def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False) -> str:
-    """Call Groq chat completions with dynamic model resolution."""
+    """Call Groq chat completions with dynamic model resolution and JSON fallback."""
     global _CACHED_GROQ_MODEL
     from groq import Groq
     api_key = os.getenv("GROQ_API_KEY")
@@ -113,27 +143,39 @@ def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False
         raise RuntimeError("GROQ_API_KEY not found in .env")
     client = Groq(api_key=api_key.strip())
 
-    model_id = _CACHED_GROQ_MODEL or _pick_groq_chat_model(client)
-    for attempt in range(2):
+    model_id = _pick_groq_chat_model(client, json_mode=json_mode)
+    use_json_format = json_mode
+    prompt_to_send = prompt_text
+
+    for attempt in range(3):
         try:
             kwargs = {
                 "model": model_id,
-                "messages": [{"role": "user", "content": prompt_text}],
+                "messages": [{"role": "user", "content": prompt_to_send}],
                 "temperature": temperature,
             }
-            if json_mode:
+            if use_json_format:
                 kwargs["response_format"] = {"type": "json_object"}
             resp = client.chat.completions.create(**kwargs)
-            _CACHED_GROQ_MODEL = model_id
+            if not json_mode:
+                _CACHED_GROQ_MODEL = model_id
             text = (resp.choices[0].message.content or "").strip()
             if not text:
                 raise RuntimeError(f"Groq model {model_id} returned empty content.")
-            return text
+            return _extract_json_object(text) if json_mode else text
         except Exception as e:
             err_str = str(e).lower()
-            if ("404" in err_str or "model_not_found" in err_str or "does not exist" in err_str) and attempt == 0:
+            if ("404" in err_str or "model_not_found" in err_str or "does not exist" in err_str) and attempt < 2:
                 _CACHED_GROQ_MODEL = None
-                model_id = _pick_groq_chat_model(client)
+                model_id = _pick_groq_chat_model(client, json_mode=json_mode)
+                continue
+            if use_json_format and ("json_validate_failed" in err_str or "failed to validate json" in err_str or "empty content" in err_str):
+                # Retry without strict response_format and extract JSON from raw output
+                use_json_format = False
+                prompt_to_send = (
+                    prompt_text
+                    + "\n\nIMPORTANT: Return ONLY a valid JSON object with no markdown or extra text."
+                )
                 continue
             raise
     return ""
@@ -335,15 +377,37 @@ async def async_process_batch(batch_text, semaphore, retries=2):
         # Fallback to Groq JSON extraction if Gemini failed or returned empty
         if os.getenv("GROQ_API_KEY"):
             try:
-                json_prompt = (
-                    "Extract EVERY bank transaction as JSON: {\"transactions\": [{\"sl_no\": int, "
-                    "\"txn_date\": str, \"value_date\": str, \"description\": str, \"debit\": float, "
-                    "\"credit\": float, \"balance\": float, \"category\": \"Other\"}]}. "
-                    "Map Withdrawal->debit, Deposit->credit, carry forward missing dates, skip BALANCE FORWARD/TOTAL.\n\nText:\n"
-                    + batch_text
-                )
-                raw_json = await asyncio.to_thread(_groq_chat, json_prompt, 0, True)
-                return TransactionBatch.model_validate_json(raw_json).transactions
+                # Split into smaller ~6000-char line-aligned chunks so Groq never hits max output tokens
+                sub_batches = []
+                cur = []
+                cur_len = 0
+                for line in batch_text.splitlines(keepends=True):
+                    if cur_len + len(line) > 6000 and cur:
+                        sub_batches.append("".join(cur))
+                        cur = [line]
+                        cur_len = len(line)
+                    else:
+                        cur.append(line)
+                        cur_len += len(line)
+                if cur:
+                    sub_batches.append("".join(cur))
+
+                merged_txns = []
+                for idx, sub in enumerate(sub_batches, start=1):
+                    json_prompt = (
+                        "Extract EVERY bank transaction as valid JSON matching this exact schema:\n"
+                        "{\"transactions\": [{\"sl_no\": int, \"txn_date\": \"YYYY-MM-DD\", "
+                        "\"value_date\": \"YYYY-MM-DD\", \"description\": str, \"debit\": float, "
+                        "\"credit\": float, \"balance\": float, \"currency_code\": \"INR\", \"category\": \"Other\"}]}.\n"
+                        "Rules: Map Withdrawal->debit, Deposit->credit (verify with running balance), "
+                        "carry forward missing dates, skip BALANCE FORWARD/TOTAL.\n\nText:\n"
+                        + sub
+                    )
+                    raw_json = await asyncio.to_thread(_groq_chat, json_prompt, 0, True)
+                    parsed = TransactionBatch.model_validate_json(_extract_json_object(raw_json))
+                    merged_txns.extend(parsed.transactions)
+                if merged_txns:
+                    return merged_txns
             except Exception as ge:
                 last_err = ge
         if last_err:
