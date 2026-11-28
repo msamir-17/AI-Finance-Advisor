@@ -67,7 +67,7 @@ def _gemini_generate(prompt_text: str, schema=None, temperature: float = 0):
         except Exception as e:
             last_err = e
             err_s = str(e).lower()
-            if "404" in err_s or "not found" in err_s:
+            if "404" in err_s or "not found" in err_s or "429" in err_s or "resource_exhausted" in err_s:
                 continue
             raise
     raise last_err
@@ -104,9 +104,9 @@ def _get_groq_candidate_models(client, json_mode: bool = False) -> list[str]:
         ]
         if json_mode
         else [
-            "llama-3.1-8b-instant",
             "llama-3.3-70b-versatile",
             "meta-llama/llama-4-scout-17b-16e-instruct",
+            "llama-3.1-8b-instant",
             "qwen/qwen3-32b",
             "openai/gpt-oss-20b",
             "openai/gpt-oss-120b",
@@ -163,6 +163,7 @@ def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False
                     "model": model_id,
                     "messages": [{"role": "user", "content": prompt_to_send}],
                     "temperature": temperature,
+                    "max_tokens": 4096 if json_mode else 2048,
                 }
                 if use_json_format:
                     kwargs["response_format"] = {"type": "json_object"}
@@ -183,8 +184,8 @@ def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False
                         + "\n\nIMPORTANT: Return ONLY a valid JSON object with no markdown or extra text."
                     )
                     continue
-                # Move to next candidate model on empty content, 404, or rate-limit
-                if any(k in err_str for k in ["empty content", "404", "model_not_found", "does not exist", "429", "rate_limit"]):
+                # Move to next candidate model on empty content, 404, rate-limit, or context limit
+                if any(k in err_str for k in ["empty content", "404", "model_not_found", "does not exist", "429", "rate_limit", "context_length_exceeded", "reduce the length"]):
                     if _CACHED_GROQ_MODEL == model_id:
                         _CACHED_GROQ_MODEL = None
                     break
@@ -383,6 +384,7 @@ async def async_process_batch(batch_text, semaphore, retries=2):
                     return res.transactions
             except Exception as e:
                 last_err = e
+                print(f"⚠️  Gemini batch extraction failed (attempt {attempt+1}): {e}")
                 if ("429" in str(e).lower() or "quota" in str(e).lower()) and attempt < retries - 1:
                     await asyncio.sleep(1.5)
                     continue
@@ -390,12 +392,12 @@ async def async_process_batch(batch_text, semaphore, retries=2):
         # Fallback to Groq JSON extraction if Gemini failed or returned empty
         if os.getenv("GROQ_API_KEY"):
             try:
-                # Split into smaller ~6000-char line-aligned chunks so Groq never hits max output tokens
+                # Split into ~1800-char line-aligned chunks so Groq JSON never truncates mid-list
                 sub_batches = []
                 cur = []
                 cur_len = 0
                 for line in batch_text.splitlines(keepends=True):
-                    if cur_len + len(line) > 6000 and cur:
+                    if cur_len + len(line) > 1800 and cur:
                         sub_batches.append("".join(cur))
                         cur = [line]
                         cur_len = len(line)
