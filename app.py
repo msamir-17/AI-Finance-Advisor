@@ -19,10 +19,8 @@ def strip_html_tags(text: str) -> str:
     return re.sub(r'<[^>]+>', '', text)
 
 
-# ── FIX BUG 7: Cache the CSS — read from disk only once, not on every rerun ──
-@st.cache_data(show_spinner=False)
 def get_cached_css() -> str:
-    """Read theme.css once and cache in memory forever. 0 disk I/O on reruns."""
+    """Read theme.css from disk."""
     css_path = os.path.join(os.path.dirname(__file__), "assets", "theme.css")
     try:
         with open(css_path, "r", encoding="utf-8") as f:
@@ -252,41 +250,19 @@ with st.sidebar:
                 "raw_docs": raw_docs,
                 "ready": True,
             })
-            st.success("✅ Statement loaded!")
 
     if st.session_state.ready:
+        st.caption("Statement ready")
         st.divider()
-
-        # Voice section
-        st.header("🎤  Voice Command")
-        st.markdown(
-            '<div class="voice-hint">'
-            'Navigate by voice:<br>'
-            '<b>💬</b> "chat advisor" &nbsp;·&nbsp; <b>📊</b> "audit report"<br>'
-            '<b>🎯</b> "open budget" &nbsp;·&nbsp; <b>🔮</b> "show forecast"<br>'
-            'Or ask any financial question!'
-            '</div>',
-            unsafe_allow_html=True,
-        )
-        voice_file = st.audio_input("Speak", label_visibility="collapsed")
-
-        # Status chip (clean, no Streamlit error widget)
-        vs = st.session_state.get("voice_status", "idle")
-        vl = st.session_state.get("voice_label", "")
-        if vs == "busy":
-            chip = '<div class="voice-chip busy">🎙️ &nbsp;Transcribing…</div>'
-        elif vs == "ok" and vl:
-            chip = f'<div class="voice-chip ok">✓ &nbsp;{vl}</div>'
-        else:
-            chip = '<div class="voice-chip idle">🔇 &nbsp;Tap mic to speak</div>'
-        st.markdown(chip, unsafe_allow_html=True)
-
-        st.divider()
-        st.header("🗂️  Navigate")
+        st.header("Navigation")
         if "nav_radio" not in st.session_state or st.session_state.nav_radio not in TABS:
             st.session_state.nav_radio = TABS[st.session_state.active_tab]
         selection = st.radio("Page", TABS, key="nav_radio", label_visibility="collapsed")
         st.session_state.active_tab = TABS.index(selection)
+
+        st.divider()
+        st.header("Voice")
+        voice_file = st.audio_input("Speak", label_visibility="collapsed")
 
 # ══════════════════════════════════════════════════════════════════════════════
 # VOICE PROCESSING
@@ -331,10 +307,9 @@ if st.session_state.ready and voice_file:
 if not st.session_state.ready:
     st.markdown("""
     <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:4rem 2rem;text-align:center;">
-        <div style="width:64px;height:64px;border-radius:20px;background:linear-gradient(135deg,#6366f1,#a855f7);display:flex;align-items:center;justify-content:center;font-size:28px;margin-bottom:20px;box-shadow:0 8px 24px rgba(99,102,241,0.25);">📄</div>
-        <div style="font-size:18px;font-weight:700;color:var(--text-primary);margin-bottom:8px;">Get Started</div>
-        <div style="font-size:14px;color:var(--text-muted);max-width:400px;line-height:1.6;">
-            Upload your bank statement PDF in the sidebar to unlock AI-powered financial insights, spending analysis, and budget planning.
+        <div style="font-size:18px;font-weight:700;color:#111111;margin-bottom:8px;">Upload a bank statement to begin</div>
+        <div style="font-size:14px;color:#666666;max-width:420px;line-height:1.6;">
+            Upload your PDF in the sidebar to ask questions, run an audit report, or plan your budget.
         </div>
     </div>
     """, unsafe_allow_html=True)
@@ -346,8 +321,6 @@ current_page = TABS[st.session_state.active_tab]
 # PAGE 1 — CHAT ADVISOR
 # ══════════════════════════════════════════════════════════════════════════════
 if current_page == " Chat Advisor":
-    st.markdown("<h2 style='font-size: 24px; font-weight: 800; margin-bottom: 4px;'>💬 AI Financial Advisor</h2>", unsafe_allow_html=True)
-    st.markdown("<p style='color: var(--text-muted); font-size: 14px; margin-bottom: 1.5rem;'>Ask anything about your transactions — typing or voice both work.</p>", unsafe_allow_html=True)
 
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):

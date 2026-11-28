@@ -42,7 +42,12 @@ h1, h2, h3, h4, h5, h6 { color: var(--text-primary) !important; font-weight: 700
 p, span, li, label, small { color: var(--text-secondary) !important; line-height: 1.6 !important; }
 
 /* ===== APP SHELL ===== */
-[data-testid="stAppViewContainer"] { background: var(--bg) !important; }
+[data-testid="stApp"],
+[data-testid="stAppViewContainer"],
+[data-testid="stMain"],
+[data-testid="stBottom"],
+[data-testid="stBottom"] > div,
+[data-testid="stBottomBlockContainer"] { background: var(--bg) !important; color: var(--text-primary) !important; }
 [data-testid="stMainBlockContainer"] { padding: 2rem 2.5rem 3rem !important; max-width: 1300px !important; }
 [data-testid="stHeader"] { display: none !important; }
 footer, #MainMenu { display: none !important; }
