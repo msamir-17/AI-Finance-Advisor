@@ -173,18 +173,6 @@ if st.session_state.get("voice_nav") is not None:
 # ══════════════════════════════════════════════════════════════════════════════
 voice_file = None
 with st.sidebar:
-    # Branding header
-    st.markdown("""
-    <div style="display:flex;align-items:center;gap:10px;margin-bottom:20px;padding-bottom:16px;border-bottom:1px solid #e0e0e0;">
-        <div style="width:36px;height:36px;border-radius:8px;background:#111111;display:flex;align-items:center;justify-content:center;font-size:17px;">💰</div>
-        <div>
-            <div style="font-size:15px;font-weight:700;color:#111111;letter-spacing:-0.02em;">FinSmart AI</div>
-            <div style="font-size:11px;color:#888888;margin-top:1px;">Finance Advisor</div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.markdown("<div style='margin: 12px 0;'></div>", unsafe_allow_html=True)
     st.header("📂  Upload Center")
     uploaded_file = st.file_uploader("Bank statement (PDF)", type="pdf", label_visibility="collapsed")
 
