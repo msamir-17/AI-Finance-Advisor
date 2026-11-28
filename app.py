@@ -168,77 +168,94 @@ if st.session_state.get("voice_nav") is not None:
     st.session_state.nav_radio  = TABS[nav_idx]
     st.session_state.voice_nav  = None
 
+def _handle_uploaded_pdf(uploaded_file):
+    """Process an uploaded PDF bank statement into session_state."""
+    file_id = f"{uploaded_file.name}_{uploaded_file.size}"
+    if st.session_state.get("last_uploaded_file") == file_id and st.session_state.get("ready"):
+        return
+    for key in list(st.session_state.keys()):
+        if key not in ("budgets", "active_tab"):
+            del st.session_state[key]
+    st.session_state.update({
+        "ready": False, "messages": [], "last_uploaded_file": file_id,
+        "last_voice_hash": "", "voice_nav": None,
+        "voice_status": "idle", "voice_label": "",
+    })
+    os.makedirs("data", exist_ok=True)
+    path = os.path.join("data", "temp_statement.pdf")
+    with open(path, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+
+    with st.spinner("Reading statement…"):
+        from modules.processor import process_pdf_to_memory
+        result = process_pdf_to_memory(path)
+
+    db, opening, closing, first_page, raw_docs = result
+    if db is None:
+        error_msg = raw_docs if isinstance(raw_docs, str) else "Unknown error"
+        if "INVALID_PDF" in error_msg:
+            st.error("Invalid PDF: No readable text found. Please upload a proper bank statement.")
+        elif "ENCRYPTED" in error_msg or "not been decrypted" in error_msg:
+            st.error("Encrypted PDF: Cannot read this file. Try a different PDF.")
+        else:
+            st.error(f"Error reading PDF: {error_msg}")
+        st.session_state.ready = False
+        st.session_state.db = None
+        st.stop()
+
+    st.session_state.update({
+        "db": db,
+        "opening_balance": opening,
+        "closing_balance": closing,
+        "first_page_text": first_page,
+        "raw_docs": raw_docs,
+        "ready": True,
+    })
+    st.rerun()
+
+
 # ══════════════════════════════════════════════════════════════════════════════
-# SIDEBAR
+# LANDING PAGE (before any PDF is uploaded — no sidebar)
 # ══════════════════════════════════════════════════════════════════════════════
 voice_file = None
+if not st.session_state.ready:
+    st.markdown("<style>[data-testid='stSidebar'] { display: none !important; }</style>", unsafe_allow_html=True)
+    st.markdown("""
+    <div style="text-align:center;padding:3rem 1rem 1.5rem;">
+        <h1 style="font-size:28px;font-weight:700;letter-spacing:-0.02em;color:#111111;margin:0 0 8px 0;">
+            AI Finance Advisor
+        </h1>
+        <p style="font-size:14px;color:#666666;max-width:460px;margin:0 auto;line-height:1.6;">
+            Upload your bank statement PDF to ask questions, run an audit report, or plan your budget.
+        </p>
+    </div>
+    """, unsafe_allow_html=True)
+    _, mid_col, _ = st.columns([1, 2, 1])
+    with mid_col:
+        landing_file = st.file_uploader("Upload bank statement (PDF)", type="pdf", key="landing_uploader", label_visibility="collapsed")
+        if landing_file:
+            _handle_uploaded_pdf(landing_file)
+    st.stop()
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SIDEBAR (shown after PDF is uploaded)
+# ══════════════════════════════════════════════════════════════════════════════
 with st.sidebar:
-    st.header("📂  Upload Center")
-    uploaded_file = st.file_uploader("Bank statement (PDF)", type="pdf", label_visibility="collapsed")
-
+    st.header("Statement")
+    uploaded_file = st.file_uploader("Change PDF", type="pdf", key="sidebar_uploader", label_visibility="collapsed")
     if uploaded_file:
-        file_id = f"{uploaded_file.name}_{uploaded_file.size}"
-        if st.session_state.get("last_uploaded_file") != file_id:
-            for key in list(st.session_state.keys()):
-                if key not in ("budgets", "active_tab"):
-                    del st.session_state[key]
-            st.session_state.update({
-                "ready": False, "messages": [], "last_uploaded_file": file_id,
-                "last_voice_hash": "", "voice_nav": None,
-                "voice_status": "idle", "voice_label": "",
-            })
-            os.makedirs("data", exist_ok=True)
-            path = os.path.join("data", "temp_statement.pdf")
-            with open(path, "wb") as f:
-                f.write(uploaded_file.getbuffer())
+        _handle_uploaded_pdf(uploaded_file)
 
-            with st.spinner("Reading statement…"):
-                # FIX BUG 2: Lazy import — only triggered when user uploads a file
-                from modules.processor import process_pdf_to_memory
-                result = process_pdf_to_memory(path)
+    st.divider()
+    st.header("Navigation")
+    if "nav_radio" not in st.session_state or st.session_state.nav_radio not in TABS:
+        st.session_state.nav_radio = TABS[st.session_state.active_tab]
+    selection = st.radio("Page", TABS, key="nav_radio", label_visibility="collapsed")
+    st.session_state.active_tab = TABS.index(selection)
 
-            # Unpack result
-            db, opening, closing, first_page, raw_docs = result
-
-            # CHECK FOR ERRORS (db is None means error occurred)
-            if db is None:
-                error_msg = raw_docs if isinstance(raw_docs, str) else "Unknown error"
-
-                if "INVALID_PDF" in error_msg:
-                    st.error("❌ Invalid PDF: No readable text found. Please upload a proper bank statement.")
-                elif "ENCRYPTED" in error_msg or "not been decrypted" in error_msg:
-                    st.error("❌ Encrypted PDF: Cannot read this file. Try a different PDF.")
-                elif "ERROR:" in error_msg:
-                    st.error(f"❌ Error: {error_msg}")
-                else:
-                    st.error(f"❌ Error reading PDF: {error_msg}")
-
-                st.session_state.ready = False
-                st.session_state.db = None
-                st.stop()
-
-            # PDF is VALID — Update session state
-            st.session_state.update({
-                "db": db,
-                "opening_balance": opening,
-                "closing_balance": closing,
-                "first_page_text": first_page,
-                "raw_docs": raw_docs,
-                "ready": True,
-            })
-
-    if st.session_state.ready:
-        st.caption("Statement ready")
-        st.divider()
-        st.header("Navigation")
-        if "nav_radio" not in st.session_state or st.session_state.nav_radio not in TABS:
-            st.session_state.nav_radio = TABS[st.session_state.active_tab]
-        selection = st.radio("Page", TABS, key="nav_radio", label_visibility="collapsed")
-        st.session_state.active_tab = TABS.index(selection)
-
-        st.divider()
-        st.header("Voice")
-        voice_file = st.audio_input("Speak", label_visibility="collapsed")
+    st.divider()
+    st.header("Voice")
+    voice_file = st.audio_input("Speak", label_visibility="collapsed")
 
 # ══════════════════════════════════════════════════════════════════════════════
 # VOICE PROCESSING
@@ -280,30 +297,13 @@ if st.session_state.ready and voice_file:
             st.session_state.voice_label  = ""
 
 # ── Header ────────────────────────────────────────────────────────────────────
-_subtitle_html = (
-    '<p style="font-size:13px;color:#888888;margin:4px 0 0 0;">Upload your bank statement — ask questions, track spending, forecast the future.</p>'
-    if not st.session_state.ready else ""
-)
-st.markdown(f"""
+st.markdown("""
 <div style="margin-bottom:1.5rem;padding-bottom:1rem;border-bottom:1px solid #e0e0e0;">
     <h1 style="font-size:24px;font-weight:700;letter-spacing:-0.02em;color:#111111;margin:0;">
-        Financial Advisor
+        AI Finance Advisor
     </h1>
-    {_subtitle_html}
 </div>
 """, unsafe_allow_html=True)
-
-# ── Guard ─────────────────────────────────────────────────────────────────────
-if not st.session_state.ready:
-    st.markdown("""
-    <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:4rem 2rem;text-align:center;">
-        <div style="font-size:18px;font-weight:700;color:#111111;margin-bottom:8px;">Upload a bank statement to begin</div>
-        <div style="font-size:14px;color:#666666;max-width:420px;line-height:1.6;">
-            Upload your PDF in the sidebar to ask questions, run an audit report, or plan your budget.
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-    st.stop()
 
 current_page = TABS[st.session_state.active_tab]
 
