@@ -29,7 +29,7 @@ from reportlab.platypus.flowables import Flowable
 # Lazy-imported so cold start stays < 500ms.
 
 _CACHED_GROQ_MODEL: Optional[str] = None
-_GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash")
+_GEMINI_MODELS = ("gemini-2.5-flash", "gemini-3.8-flash")
 
 
 def _get_gemini_client():
@@ -71,6 +71,27 @@ def _gemini_generate(prompt_text: str, schema=None, temperature: float = 0):
                 continue
             raise
     raise last_err
+
+
+def _split_preserving_transactions(text: str, max_chars: int = 2400) -> list[str]:
+    """Split statement text only at completed transaction rows (lines ending with a number/balance)."""
+    import re
+    chunks = []
+    cur = []
+    cur_len = 0
+    end_of_row_re = re.compile(r'\d[\d,]*(?:\.\d{2})?\s*$')
+
+    for line in text.splitlines(keepends=True):
+        cur.append(line)
+        cur_len += len(line)
+        is_row_end = bool(end_of_row_re.search(line.strip()))
+        if (cur_len >= max_chars and is_row_end) or cur_len >= max_chars + 1200:
+            chunks.append("".join(cur))
+            cur = []
+            cur_len = 0
+    if cur:
+        chunks.append("".join(cur))
+    return chunks
 
 
 def _extract_json_object(text: str) -> str:
@@ -392,29 +413,18 @@ async def async_process_batch(batch_text, semaphore, retries=2):
         # Fallback to Groq JSON extraction if Gemini failed or returned empty
         if os.getenv("GROQ_API_KEY"):
             try:
-                # Split into ~1800-char line-aligned chunks so Groq JSON never truncates mid-list
-                sub_batches = []
-                cur = []
-                cur_len = 0
-                for line in batch_text.splitlines(keepends=True):
-                    if cur_len + len(line) > 1800 and cur:
-                        sub_batches.append("".join(cur))
-                        cur = [line]
-                        cur_len = len(line)
-                    else:
-                        cur.append(line)
-                        cur_len += len(line)
-                if cur:
-                    sub_batches.append("".join(cur))
+                # Split only at completed transaction rows so multi-line descriptions are never cut in half
+                sub_batches = _split_preserving_transactions(batch_text, max_chars=2200)
 
                 merged_txns = []
                 for idx, sub in enumerate(sub_batches, start=1):
                     json_prompt = (
-                        "Extract EVERY bank transaction as valid JSON matching this exact schema:\n"
+                        "Extract EVERY SINGLE bank transaction row as valid JSON matching this exact schema:\n"
                         "{\"transactions\": [{\"sl_no\": int, \"txn_date\": \"YYYY-MM-DD\", "
                         "\"value_date\": \"YYYY-MM-DD\", \"description\": str, \"debit\": float, "
                         "\"credit\": float, \"balance\": float, \"currency_code\": \"INR\", \"category\": \"Other\"}]}.\n"
-                        "Rules: Map Withdrawal->debit, Deposit->credit (verify with running balance), "
+                        "Rules: Do NOT skip any row (include small charges, CGST/SGST, ATM, UPI). "
+                        "Map Withdrawal->debit, Deposit->credit (verify with running balance), "
                         "carry forward missing dates, skip BALANCE FORWARD/TOTAL.\n\nText:\n"
                         + sub
                     )
@@ -468,8 +478,8 @@ def get_detailed_report(opening_balance, closing_balance, first_page_text, raw_d
 
     full_text = "\n".join([d.page_content for d in raw_docs])
 
-    # Gemini's 1M context handles 25,000-char batches cleanly -> fewer total API calls
-    text_batches = [full_text[i:i+25000] for i in range(0, len(full_text), 25000)]
+    # Gemini's 1M context handles 24,000-char batches cleanly without splitting multi-line rows
+    text_batches = _split_preserving_transactions(full_text, max_chars=24000)
 
     all_txns = asyncio.run(run_parallel_extraction(text_batches))
     all_txns = _reconcile_debit_credit_with_balance(all_txns, opening_balance)

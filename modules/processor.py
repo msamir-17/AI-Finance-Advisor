@@ -184,8 +184,9 @@ def extract_opening_balance(docs: list[Document]) -> float:
 
 def extract_closing_balance(docs: list[Document]) -> float:
     full_text = " ".join([d.page_content for d in docs])
+    # 1. Explicit "Closing Balance" with decimal currency format (avoids matching years like 2018 in reward tables)
     pattern = re.search(
-        r'Closing\s+Balance[\s\S]{0,80}?([\d,]+\.?\d{0,2})',
+        r'Closing\s+Balance[\s\S]{0,80}?(\d[\d,]*\.\d{2})',
         full_text, re.IGNORECASE
     )
     if pattern:
@@ -204,12 +205,21 @@ def extract_closing_balance(docs: list[Document]) -> float:
             return float(pattern2.group(1).replace(",", ""))
         except ValueError:
             pass
-    last_page_text = docs[-1].page_content
+    # 2. Statement summary row: "TOTAL <credits> <debits> <closing_balance>"
+    total_row = re.search(
+        r'\bTOTAL\s+[\d,]+\.\d{2}\s+[\d,]+\.\d{2}\s+(\d[\d,]*\.\d{2})',
+        full_text, re.IGNORECASE
+    )
+    if total_row:
+        try:
+            return float(total_row.group(1).replace(",", ""))
+        except ValueError:
+            pass
+    # 3. Last currency amount before any Reward Points section on the last page
+    last_page_text = docs[-1].page_content.split("REWARD POINTS")[0]
     numbers = re.findall(r'\b(\d[\d,]*\.\d{2})\b', last_page_text)
     if numbers:
-        vals = sorted([float(n.replace(",", "")) for n in numbers], reverse=True)
-        if vals and vals[0] > 100:
-            return vals[0]
+        return float(numbers[-1].replace(",", ""))
     return 0.0
 
 
