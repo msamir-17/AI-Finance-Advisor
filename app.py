@@ -317,40 +317,39 @@ if current_page == " Chat Advisor":
             # Let Streamlit natively escape HTML (prevents </div> from breaking DOM)
             st.markdown(msg["content"])
 
-    pending = st.session_state.pop("pending_voice", None)
-    typed   = st.chat_input("Ask about your transactions…")
-    prompt  = pending or typed
+    pending_voice = st.session_state.pop("pending_voice", None)
+    typed         = st.chat_input("Ask about your transactions…")
+    prompt        = pending_voice or typed
 
     if prompt:
         st.session_state.messages.append({"role": "user", "content": prompt})
+        st.session_state.pending_prompt = prompt
+        st.rerun()
 
-        with st.chat_message("user"):
-            st.markdown(prompt)
-
+    if st.session_state.get("pending_prompt"):
+        active_prompt = st.session_state["pending_prompt"]
         with st.chat_message("assistant"):
             with st.spinner("Analyzing…"):
-
                 if not st.session_state.get("db"):
-                    st.markdown("""
-                    <div style="padding:16px;border-radius:12px;background:var(--red-subtle);border:1px solid var(--red);color:var(--text-primary);font-size:14px;">
-                        <b>❌ Invalid PDF Detected</b><br><br>
-                        This file does not contain readable text.<br>
-                        Please upload a proper bank statement (not scanned or image-based).
-                    </div>
-                    """, unsafe_allow_html=True)
+                    st.error("Invalid PDF detected. Please upload a readable bank statement.")
+                    st.session_state.pop("pending_prompt", None)
                     st.stop()
 
                 try:
                     from modules.advicor import get_finance_advice
                     first_page = st.session_state.get("first_page_text", "")
-                    response = get_finance_advice(prompt, st.session_state.db, first_page)
+                    response = get_finance_advice(active_prompt, st.session_state.db, first_page)
                     response = strip_html_tags(response)
+                    if not response.strip():
+                        response = "I couldn't generate a response for that query. Please try rephrasing."
                     st.markdown(response)
                     st.session_state.messages.append({"role": "assistant", "content": response})
                 except Exception as e:
                     error_msg = f"⚠️ Could not generate answer: {str(e)}"
                     st.error(error_msg)
                     st.session_state.messages.append({"role": "assistant", "content": error_msg})
+                finally:
+                    st.session_state.pop("pending_prompt", None)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # PAGE 2 — FULL AUDIT REPORT
