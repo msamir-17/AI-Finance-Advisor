@@ -168,18 +168,6 @@ if st.session_state.get("voice_nav") is not None:
     st.session_state.nav_radio  = TABS[nav_idx]
     st.session_state.voice_nav  = None
 
-# ── Header ────────────────────────────────────────────────────────────────────
-st.markdown("""
-<div style="margin-bottom:1.5rem;padding-bottom:1rem;border-bottom:1px solid #e0e0e0;">
-    <h1 style="font-size:24px;font-weight:700;letter-spacing:-0.02em;color:#111111;margin:0 0 4px 0;">
-        Financial Advisor
-    </h1>
-    <p style="font-size:13px;color:#888888;margin:0;">
-        Upload your bank statement — ask questions, track spending, forecast the future.
-    </p>
-</div>
-""", unsafe_allow_html=True)
-
 # ══════════════════════════════════════════════════════════════════════════════
 # SIDEBAR
 # ══════════════════════════════════════════════════════════════════════════════
@@ -302,6 +290,20 @@ if st.session_state.ready and voice_file:
         else:
             st.session_state.voice_status = "idle"
             st.session_state.voice_label  = ""
+
+# ── Header ────────────────────────────────────────────────────────────────────
+_subtitle_html = (
+    '<p style="font-size:13px;color:#888888;margin:4px 0 0 0;">Upload your bank statement — ask questions, track spending, forecast the future.</p>'
+    if not st.session_state.ready else ""
+)
+st.markdown(f"""
+<div style="margin-bottom:1.5rem;padding-bottom:1rem;border-bottom:1px solid #e0e0e0;">
+    <h1 style="font-size:24px;font-weight:700;letter-spacing:-0.02em;color:#111111;margin:0;">
+        Financial Advisor
+    </h1>
+    {_subtitle_html}
+</div>
+""", unsafe_allow_html=True)
 
 # ── Guard ─────────────────────────────────────────────────────────────────────
 if not st.session_state.ready:

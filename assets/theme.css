@@ -133,6 +133,7 @@ footer, #MainMenu { display: none !important; }
 /* ===== BUTTONS ===== */
 [data-testid="stButton"] > button, [data-testid="stDownloadButton"] > button { border-radius: var(--r-sm) !important; font-weight: 600 !important; font-size: 13.5px !important; padding: 9px 18px !important; display: inline-flex !important; align-items: center !important; gap: 6px !important; letter-spacing: 0 !important; }
 [data-testid="stButton"] > button[kind="primary"], [data-testid="stDownloadButton"] > button { background: var(--text-primary) !important; color: #ffffff !important; border: 1px solid var(--text-primary) !important; box-shadow: none !important; }
+[data-testid="stButton"] > button[kind="primary"] *, [data-testid="stDownloadButton"] > button * { color: #ffffff !important; }
 [data-testid="stButton"] > button[kind="primary"]:hover, [data-testid="stDownloadButton"] > button:hover { background: var(--accent-hover) !important; border-color: var(--accent-hover) !important; }
 [data-testid="stButton"] > button:not([kind="primary"]) { background: var(--surface) !important; color: var(--text-primary) !important; border: 1px solid var(--border-strong) !important; }
 [data-testid="stButton"] > button:not([kind="primary"]):hover { background: var(--surface-3) !important; border-color: var(--text-primary) !important; }
@@ -169,7 +170,8 @@ div[data-testid="stAlertContainer"] > div[role="alert"] * { color: var(--blue) !
 
 /* ===== AUDIO INPUT ===== */
 [data-testid="stAudioInput"] { display: flex !important; justify-content: center !important; margin: 8px 0 !important; }
-[data-testid="stAudioInput"] button:first-of-type { width: 48px !important; height: 48px !important; border-radius: 50% !important; background: var(--text-primary) !important; color: white !important; border: none !important; font-size: 20px !important; display: flex !important; align-items: center !important; justify-content: center !important; box-shadow: var(--shadow-sm) !important; }
+[data-testid="stAudioInput"] button:first-of-type { width: 40px !important; min-width: 40px !important; max-width: 40px !important; height: 40px !important; min-height: 40px !important; padding: 0 !important; flex-shrink: 0 !important; border-radius: 50% !important; background: var(--text-primary) !important; color: #ffffff !important; border: none !important; font-size: 18px !important; display: flex !important; align-items: center !important; justify-content: center !important; box-shadow: var(--shadow-sm) !important; }
+[data-testid="stAudioInput"] button:first-of-type svg { color: #ffffff !important; fill: #ffffff !important; }
 [data-testid="stAudioInput"] button:not(:first-of-type) { width: auto !important; height: auto !important; border-radius: var(--r-sm) !important; font-size: 11px !important; padding: 4px 10px !important; background: var(--surface) !important; color: var(--text-primary) !important; border: 1px solid var(--border-strong) !important; }
 [data-testid="stAudioInput"] [data-testid="stAlertContainer"] { display: none !important; }
 
