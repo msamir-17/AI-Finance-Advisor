@@ -133,14 +133,20 @@ def _split_text_fast(text: str, chunk_size: int = 800, chunk_overlap: int = 100)
 
         parts = txt.split(sep)
         current = ""
+        row_end_re = re.compile(r'\d[\d,]*(?:\.\d{2})?\s*$')
         for p in parts:
             candidate = current + (sep if current else "") + p
             if len(candidate) <= chunk_size:
                 current = candidate
             else:
-                if current.strip():
+                # For line-based splitting, avoid cutting mid-transaction unless safety cap is reached
+                last_line = current.splitlines()[-1].strip() if current.strip() else ""
+                is_row_end = (sep != "\n") or bool(row_end_re.search(last_line)) or len(candidate) > chunk_size + 450
+                if is_row_end and current.strip():
                     chunks.append(current.strip())
-                current = p
+                    current = p
+                else:
+                    current = candidate
         if current.strip():
             chunks.append(current.strip())
 

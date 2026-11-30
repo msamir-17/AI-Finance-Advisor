@@ -674,7 +674,7 @@ def get_detailed_report(opening_balance, closing_balance, first_page_text, raw_d
     if opening_balance > 0 and closing_balance > 0 and all_txns:
         computed_closing = opening_balance + total_credits - total_debits
         balance_diff = abs(computed_closing - closing_balance)
-        tolerance = max(1.0, closing_balance * 0.005)   # 0.5% or 1 unit whichever bigger
+        tolerance = 1.0   # Strict 1.00 unit tolerance for financial accuracy
         if balance_diff > tolerance:
             balance_warning = (
                 f"⚠️ **Balance Mismatch Detected** — "
