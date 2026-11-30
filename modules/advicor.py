@@ -643,6 +643,96 @@ def _reconcile_debit_credit_with_balance(transactions, opening_balance: float = 
     return transactions
 
 
+def _try_parse_statement_deterministic(
+    full_text: str,
+    opening_balance: float,
+    closing_balance: float,
+) -> Optional[List[Transaction]]:
+    """
+    Fast-path deterministic parser (0 LLM tokens, < 50ms) for standard digital statements.
+    Only accepted if opening + credits - debits == closing within 1.00; otherwise returns None.
+    """
+    if opening_balance <= 0 or closing_balance <= 0:
+        return None
+    import re
+    date_start_re = re.compile(r'^(\d{1,2}\s+[A-Za-z]{3}\s+\d{2,4})(?:\s+(\d{1,2}\s+[A-Za-z]{3}\s+\d{2,4}))?\s*(.*)$')
+    end_two_nums_re = re.compile(r'^(.*?)\s+(\d[\d,]*\.\d{2})\s+(\d[\d,]*\.\d{2})\s*$')
+    months = {
+        "jan": "01", "feb": "02", "mar": "03", "apr": "04", "may": "05", "jun": "06",
+        "jul": "07", "aug": "08", "sep": "09", "oct": "10", "nov": "11", "dec": "12",
+    }
+
+    def _to_iso(d: str) -> str:
+        parts = d.strip().split()
+        if len(parts) == 3 and parts[1].lower() in months:
+            dd, mm, yy = parts
+            yyyy = ("20" + yy) if len(yy) == 2 and int(yy) < 50 else ("19" + yy if len(yy) == 2 else yy)
+            return f"{yyyy}-{months[mm.lower()]}-{int(dd):02d}"
+        return d
+
+    txns: List[Transaction] = []
+    cur_txn_date = ""
+    cur_val_date = ""
+    buf: List[str] = []
+    prev_bal = opening_balance
+
+    for raw_line in full_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("Page ") or line.startswith("Date Value") or line.startswith("Date Description"):
+            continue
+        if "REWARD POINTS STATEMENT" in line:
+            break
+        if line.startswith("TOTAL "):
+            buf = []
+            continue
+        m_dt = date_start_re.match(line)
+        if m_dt:
+            cur_txn_date = _to_iso(m_dt.group(1))
+            cur_val_date = _to_iso(m_dt.group(2)) if m_dt.group(2) else cur_txn_date
+            rest = m_dt.group(3).strip()
+            if "BALANCE FORWARD" in rest.upper():
+                buf = []
+                continue
+            if rest:
+                buf.append(rest)
+        else:
+            buf.append(line)
+
+        joined = " ".join(buf)
+        m_end = end_two_nums_re.match(joined)
+        if m_end and cur_txn_date:
+            desc = m_end.group(1).strip()
+            amt = float(m_end.group(2).replace(",", ""))
+            bal = float(m_end.group(3).replace(",", ""))
+            if abs((prev_bal + amt) - bal) < 0.05:
+                dr, cr = 0.0, amt
+            elif abs((prev_bal - amt) - bal) < 0.05:
+                dr, cr = amt, 0.0
+            else:
+                dr, cr = amt, 0.0
+            txns.append(Transaction(
+                sl_no=len(txns) + 1,
+                txn_date=cur_txn_date,
+                value_date=cur_val_date,
+                description=desc,
+                cheque_no=None,
+                debit=dr,
+                credit=cr,
+                balance=bal,
+                currency_code="INR",
+                category="Other",
+            ))
+            prev_bal = bal
+            buf = []
+
+    if not txns:
+        return None
+    computed = opening_balance + sum(t.credit for t in txns) - sum(t.debit for t in txns)
+    if abs(computed - closing_balance) <= 1.0:
+        return txns
+    return None
+
+
 def get_detailed_report(opening_balance, closing_balance, first_page_text, raw_docs):
     start_time = time.perf_counter()
 
@@ -650,11 +740,17 @@ def get_detailed_report(opening_balance, closing_balance, first_page_text, raw_d
 
     full_text = "\n".join([d.page_content for d in raw_docs])
 
-    # Gemini's 1M context handles 24,000-char batches cleanly without splitting multi-line rows
-    text_batches = _split_preserving_transactions(full_text, max_chars=24000)
+    # Fast-path deterministic parse (0 tokens, <50ms) when statement math matches 100%
+    all_txns = _try_parse_statement_deterministic(full_text, opening_balance, closing_balance)
+    if all_txns is None:
+        text_batches = _split_preserving_transactions(full_text, max_chars=24000)
+        all_txns = asyncio.run(run_parallel_extraction(text_batches))
+        all_txns = _reconcile_debit_credit_with_balance(all_txns, opening_balance)
 
-    all_txns = asyncio.run(run_parallel_extraction(text_batches))
-    all_txns = _reconcile_debit_credit_with_balance(all_txns, opening_balance)
+    # Fix single-date statement_period (e.g. "16 Jul 2019") into full date range
+    if all_txns and account_info and " to " not in (account_info.statement_period or "").lower():
+        if all_txns[0].txn_date and all_txns[-1].txn_date:
+            account_info.statement_period = f"{all_txns[0].txn_date} to {all_txns[-1].txn_date}"
 
     # FIX BUG 8: Use local classify_transaction instead of LLM for categories
     # This is 0.1ms per transaction vs ~200ms per transaction via LLM

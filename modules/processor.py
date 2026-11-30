@@ -271,10 +271,10 @@ def process_pdf_to_memory(pdf_path: str):
             doc.metadata["chunk_type"] = "parent"
             parent_map[pid] = doc.page_content
 
-        # 4. Child Chunking (size=800, overlap=100)
+        # 4. Child Chunking (size=400, overlap=50) — higher retrieval precision & ~50% fewer tokens
         child_chunks = []
         for doc in docs:
-            text_snippets = _split_text_fast(doc.page_content, chunk_size=800, chunk_overlap=100)
+            text_snippets = _split_text_fast(doc.page_content, chunk_size=400, chunk_overlap=50)
             for snippet in text_snippets:
                 child_chunks.append(Document(
                     page_content=snippet,
