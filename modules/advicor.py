@@ -29,7 +29,26 @@ from reportlab.platypus.flowables import Flowable
 # Lazy-imported so cold start stays < 500ms.
 
 _CACHED_GROQ_MODEL: Optional[str] = None
+_CACHED_GROQ_MODELS_LIST: Optional[list[str]] = None
 _GEMINI_MODELS = ("gemini-2.5-flash", "gemini-3.8-flash")
+_GEMINI_EXHAUSTED_UNTIL: float = 0.0
+
+_USAGE_STATS = {"api_calls": 0, "input_tokens": 0, "output_tokens": 0}
+_LAST_TIMING: dict = {}
+
+
+def reset_usage_tracker():
+    _USAGE_STATS["api_calls"] = 0
+    _USAGE_STATS["input_tokens"] = 0
+    _USAGE_STATS["output_tokens"] = 0
+
+
+def get_usage_summary() -> dict:
+    return dict(_USAGE_STATS)
+
+
+def get_last_timing() -> dict:
+    return dict(_LAST_TIMING)
 
 
 def _get_gemini_client():
@@ -37,11 +56,29 @@ def _get_gemini_client():
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY (or GOOGLE_API_KEY) not found in .env")
     from google import genai
-    return genai.Client(api_key=api_key.strip())
+    from google.genai import types
+    try:
+        return genai.Client(
+            api_key=api_key.strip(),
+            http_options=types.HttpOptions(
+                timeout=10000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
+    except Exception:
+        try:
+            return genai.Client(api_key=api_key.strip(), http_options=types.HttpOptions(timeout=10000))
+        except Exception:
+            return genai.Client(api_key=api_key.strip())
 
 
 def _gemini_generate(prompt_text: str, schema=None, temperature: float = 0):
-    """Call Google Gemini with optional Pydantic structured output and model fallback."""
+    """Call Google Gemini with timeout, 503 exponential backoff + jitter, and model fallback."""
+    global _GEMINI_EXHAUSTED_UNTIL
+    import random
+    if time.time() < _GEMINI_EXHAUSTED_UNTIL:
+        raise RuntimeError("Gemini quota temporarily exhausted; skipping to fallback.")
+
     from google.genai import types
     client = _get_gemini_client()
 
@@ -53,23 +90,39 @@ def _gemini_generate(prompt_text: str, schema=None, temperature: float = 0):
 
     last_err = None
     for model_name in _GEMINI_MODELS:
-        try:
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=prompt_text,
-                config=config,
-            )
-            if schema is not None:
-                if getattr(resp, "parsed", None) is not None:
-                    return resp.parsed
-                return schema.model_validate_json(resp.text)
-            return resp.text or ""
-        except Exception as e:
-            last_err = e
-            err_s = str(e).lower()
-            if "404" in err_s or "not found" in err_s or "429" in err_s or "resource_exhausted" in err_s:
-                continue
-            raise
+        for attempt in range(2):
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt_text,
+                    config=config,
+                )
+                _USAGE_STATS["api_calls"] += 1
+                um = getattr(resp, "usage_metadata", None)
+                if um is not None:
+                    _USAGE_STATS["input_tokens"] += int(getattr(um, "prompt_token_count", 0) or 0)
+                    _USAGE_STATS["output_tokens"] += int(getattr(um, "candidates_token_count", 0) or 0)
+                if schema is not None:
+                    if getattr(resp, "parsed", None) is not None:
+                        return resp.parsed
+                    return schema.model_validate_json(resp.text)
+                return resp.text or ""
+            except Exception as e:
+                last_err = e
+                err_s = str(e).lower()
+                if "503" in err_s or "504" in err_s or "unavailable" in err_s or "overloaded" in err_s or "deadline_exceeded" in err_s or "timed out" in err_s:
+                    if attempt == 0:
+                        time.sleep(0.5 + random.uniform(0.0, 0.3))
+                        continue
+                    _GEMINI_EXHAUSTED_UNTIL = time.time() + 120.0  # Skip Gemini for 2 min on outage/timeout
+                    break  # Try next Gemini model
+                if "429" in err_s or "resource_exhausted" in err_s:
+                    if "perday" in err_s or "free_tier" in err_s or "limit: 20" in err_s:
+                        _GEMINI_EXHAUSTED_UNTIL = time.time() + 300.0  # Skip Gemini for 5 min
+                    break
+                if "404" in err_s or "not found" in err_s:
+                    break
+                raise
     raise last_err
 
 
@@ -128,7 +181,8 @@ def _extract_json_object(text: str) -> str:
 
 
 def _get_groq_candidate_models(client, json_mode: bool = False) -> list[str]:
-    """Return ordered list of available Groq text-generation models (non-reasoning first)."""
+    """Return ordered list of available Groq text-generation models (cached to avoid repeated models.list calls)."""
+    global _CACHED_GROQ_MODELS_LIST
     preferred = (
         [
             "llama-3.3-70b-versatile",
@@ -140,23 +194,22 @@ def _get_groq_candidate_models(client, json_mode: bool = False) -> list[str]:
         ]
         if json_mode
         else [
-            "llama-3.3-70b-versatile",
-            "meta-llama/llama-4-scout-17b-16e-instruct",
             "llama-3.1-8b-instant",
-            "qwen/qwen3-32b",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "llama-3.3-70b-versatile",
             "openai/gpt-oss-20b",
+            "qwen/qwen3-32b",
             "openai/gpt-oss-120b",
         ]
     )
     try:
-        available = [
-            m.id for m in client.models.list().data
-            if not any(bad in m.id.lower() for bad in ["whisper", "guard", "tts", "playai", "distil-whisper"])
-        ]
+        if _CACHED_GROQ_MODELS_LIST is None:
+            _CACHED_GROQ_MODELS_LIST = [
+                m.id for m in client.models.list().data
+                if not any(bad in m.id.lower() for bad in ["whisper", "guard", "tts", "playai", "distil-whisper"])
+            ]
+        available = _CACHED_GROQ_MODELS_LIST
         ordered = [p for p in preferred if p in available]
-        for m in available:
-            if m not in ordered:
-                ordered.append(m)
         if ordered:
             return ordered
     except Exception:
@@ -176,34 +229,51 @@ def _pick_groq_chat_model(client, json_mode: bool = False) -> str:
     return chosen
 
 
-def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False) -> str:
-    """Call Groq chat completions with automatic model fallback and JSON extraction."""
+def _groq_chat(
+    prompt_text: str,
+    temperature: float = 0,
+    json_mode: bool = False,
+    max_tokens: Optional[int] = None,
+) -> str:
+    """Call Groq chat completions with automatic model fallback, JSON validation, and provider timing."""
     global _CACHED_GROQ_MODEL
     from groq import Groq
     api_key = os.getenv("GROQ_API_KEY")
     if not api_key:
         raise RuntimeError("GROQ_API_KEY not found in .env")
-    client = Groq(api_key=api_key.strip())
+    client = Groq(api_key=api_key.strip(), timeout=25.0)
 
     candidates = _get_groq_candidate_models(client, json_mode=json_mode)
     if not json_mode and _CACHED_GROQ_MODEL and _CACHED_GROQ_MODEL in candidates:
         candidates = [_CACHED_GROQ_MODEL] + [c for c in candidates if c != _CACHED_GROQ_MODEL]
 
+    resolved_max_tokens = max_tokens if max_tokens is not None else (4096 if json_mode else 1536)
     last_err = None
-    for model_id in candidates[:4]:
+    attempts = 0
+    for model_id in candidates:
         use_json_format = json_mode
         prompt_to_send = prompt_text
         for _ in range(2):
+            attempts += 1
+            t_prov = time.perf_counter()
             try:
                 kwargs = {
                     "model": model_id,
                     "messages": [{"role": "user", "content": prompt_to_send}],
                     "temperature": temperature,
-                    "max_tokens": 4096 if json_mode else 2048,
+                    "max_tokens": max(resolved_max_tokens, 2048) if "gpt-oss" in model_id else resolved_max_tokens,
                 }
+                if "gpt-oss" in model_id:
+                    kwargs["reasoning_effort"] = "low"
                 if use_json_format:
                     kwargs["response_format"] = {"type": "json_object"}
                 resp = client.chat.completions.create(**kwargs)
+                prov_s = round(time.perf_counter() - t_prov, 3)
+                _USAGE_STATS["api_calls"] += 1
+                u = getattr(resp, "usage", None)
+                if u is not None:
+                    _USAGE_STATS["input_tokens"] += int(getattr(u, "prompt_tokens", 0) or 0)
+                    _USAGE_STATS["output_tokens"] += int(getattr(u, "completion_tokens", 0) or 0)
                 text = (resp.choices[0].message.content or "").strip()
                 if not text:
                     raise RuntimeError(f"Groq model {model_id} returned empty content.")
@@ -211,8 +281,10 @@ def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False
                     import json
                     extracted = _extract_json_object(text)
                     json.loads(extracted)  # Validate JSON; falls back to next model if invalid
+                    _LAST_TIMING.update({"provider_s": prov_s, "attempts": attempts, "model": model_id})
                     return extracted
                 _CACHED_GROQ_MODEL = model_id
+                _LAST_TIMING.update({"provider_s": prov_s, "attempts": attempts, "model": model_id})
                 return text
             except Exception as e:
                 last_err = e
@@ -228,6 +300,7 @@ def _groq_chat(prompt_text: str, temperature: float = 0, json_mode: bool = False
                 if any(k in err_str for k in [
                     "empty content", "404", "model_not_found", "does not exist",
                     "429", "rate_limit", "context_length_exceeded", "reduce the length",
+                    "model_terms_required", "terms acceptance",
                     "expecting", "unterminated", "extra data", "jsondecodeerror",
                 ]) or isinstance(e, ValueError):
                     if _CACHED_GROQ_MODEL == model_id:
@@ -254,19 +327,22 @@ def _pid_index(pid: str) -> int:
         return 999999
 
 
-def get_finance_advice(user_query: str, vectorstore, first_page_text: str = "") -> str:
+def get_finance_advice(
+    user_query: str,
+    vectorstore,
+    first_page_text: str = "",
+    max_tokens: int = 1024,
+) -> str:
     """
-    Generate financial advice/answers using RAG.
-    Includes automatic Groq fallback on Mistral 429 Rate Limit and compact context assembly.
+    Generate financial advice/answers using RAG with stage-level timing instrumentation.
     """
-    # 1. Similarity search on the vectorstore
-    hits = vectorstore.similarity_search(user_query, k=6)
+    t_start = time.perf_counter()
 
-    # 2. Extract parent IDs from hits
+    # 1. Similarity search + context assembly
+    hits = vectorstore.similarity_search(user_query, k=6)
     parent_map = getattr(vectorstore, "parent_map", {})
     parent_ids = list(dict.fromkeys([h.metadata.get("parent_id") for h in hits if h.metadata.get("parent_id")]))
 
-    # 3. Guarantee first page (p_0) for account/overview queries, and include all pages for small statements
     q_lower = user_query.lower()
     is_account_query = any(k in q_lower for k in [
         "name", "holder", "account", "ifsc", "branch", "bank",
@@ -283,7 +359,6 @@ def get_finance_advice(user_query: str, vectorstore, first_page_text: str = "") 
             parent_ids.insert(0, "p_0")
         parent_ids = sorted(parent_ids[:4], key=_pid_index)
 
-    # 4. Assemble context from in-memory parent_map in chronological page order
     context_blocks = []
     if is_account_query and first_page_text:
         context_blocks.append(first_page_text)
@@ -292,7 +367,6 @@ def get_finance_advice(user_query: str, vectorstore, first_page_text: str = "") 
         if pid in parent_map and parent_map[pid] not in context_blocks:
             context_blocks.append(parent_map[pid])
 
-    # Fallback to hit chunks if no parent blocks were assembled
     if not context_blocks:
         context_blocks = [h.page_content for h in hits if h.page_content]
 
@@ -302,10 +376,10 @@ def get_finance_advice(user_query: str, vectorstore, first_page_text: str = "") 
     if not context_blocks:
         return "I couldn't find any relevant data in the statement to answer that."
 
-    # Cap context size (~14000 chars) to preserve multi-page statement tables
     context_text = "\n---\n".join(context_blocks)[:14000]
+    t_ret = time.perf_counter()
 
-    # 5. Build and run chain with strict balance-math verification
+    # 2. Build prompt
     template = """You are a Senior Financial Auditor.
 Answer the user query accurately and directly using ONLY the bank statement data below.
 
@@ -324,16 +398,88 @@ Context:
 Question: {question}
 Answer:"""
 
-    # 5. Execute via Groq (fast real-time chat) with automatic Gemini fallback
     formatted_prompt = template.format(context=context_text, question=user_query)
+    t_prompt = time.perf_counter()
+
+    # 3. LLM call
     if os.getenv("GROQ_API_KEY"):
         try:
-            return _groq_chat(formatted_prompt, temperature=0)
+            ans = _groq_chat(formatted_prompt, temperature=0, max_tokens=max_tokens)
         except Exception:
             if os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
-                return _gemini_generate(formatted_prompt, temperature=0)
-            raise
-    return _gemini_generate(formatted_prompt, temperature=0)
+                ans = _gemini_generate(formatted_prompt, temperature=0)
+            else:
+                raise
+    else:
+        ans = _gemini_generate(formatted_prompt, temperature=0)
+
+    t_end = time.perf_counter()
+    _LAST_TIMING.update({
+        "retrieval": round(t_ret - t_start, 3),
+        "prompt": round(t_prompt - t_ret, 3),
+        "llm": round(t_end - t_prompt, 3),
+        "total": round(t_end - t_start, 3),
+    })
+    return ans
+
+
+def get_advisory_alerts(report, max_tokens: int = 600) -> str:
+    """
+    Generate concise structured financial alerts from an already-extracted FullStatementReport.
+    Uses compact transaction summary (~500 input tokens) and capped output (~500-600 tokens).
+    """
+    t_start = time.perf_counter()
+    txns = getattr(report, "transactions", []) or []
+
+    # Step 1: Prepare compact transaction summary (0 LLM tokens)
+    top_debits = sorted([t for t in txns if t.debit > 0], key=lambda t: t.debit, reverse=True)[:8]
+    top_credits = sorted([t for t in txns if t.credit > 0], key=lambda t: t.credit, reverse=True)[:5]
+    cat_totals = {}
+    for t in txns:
+        if t.debit > 0:
+            cat_totals[t.category] = cat_totals.get(t.category, 0.0) + t.debit
+    top_cats = sorted(cat_totals.items(), key=lambda x: x[1], reverse=True)[:6]
+
+    summary_lines = [
+        f"Opening: {report.opening_balance:,.2f} | Closing: {report.closing_balance:,.2f} | "
+        f"Total Credits: {report.total_credits:,.2f} | Total Debits: {report.total_debits:,.2f} | Rows: {len(txns)}",
+        "Top Categories (Debit): " + ", ".join(f"{c}: {v:,.2f}" for c, v in top_cats),
+        "Top Debits: " + "; ".join(f"{t.txn_date} {t.description[:35]} -{t.debit:,.2f}" for t in top_debits),
+        "Top Credits: " + "; ".join(f"{t.txn_date} {t.description[:35]} +{t.credit:,.2f}" for t in top_credits),
+    ]
+    summary_text = "\n".join(summary_lines)
+    t_sum = time.perf_counter()
+
+    # Step 2: Build concise prompt
+    prompt = (
+        "You are a Senior Financial Auditor. Based ONLY on this verified statement summary, "
+        "provide 3 concise, high-signal financial & security alerts (max 150 words total, bullet points). "
+        "Cite exact amounts and dates.\n\n"
+        f"{summary_text}\n\nAlerts:"
+    )
+    t_prompt = time.perf_counter()
+
+    # Step 3: LLM call with capped max_tokens
+    if os.getenv("GROQ_API_KEY"):
+        try:
+            ans = _groq_chat(prompt, temperature=0, max_tokens=max_tokens)
+        except Exception:
+            if os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"):
+                ans = _gemini_generate(prompt, temperature=0)
+            else:
+                raise
+    else:
+        ans = _gemini_generate(prompt, temperature=0)
+
+    t_end = time.perf_counter()
+    _LAST_TIMING.update({
+        "summary": round(t_sum - t_start, 3),
+        "retrieval": 0.0,
+        "prompt": round(t_prompt - t_sum, 3),
+        "llm": round(t_end - t_prompt, 3),
+        "total": round(t_end - t_start, 3),
+    })
+    return ans
 
 
 
@@ -398,7 +544,7 @@ class PerformanceMetrics:
     cost_usd: float
 
 
-async def async_process_batch(batch_text, semaphore, retries=2):
+async def async_process_batch(batch_text, semaphore, retries=1):
     """Processes large statement batches via Gemini with Groq fallback."""
     async with semaphore:
         prompt = (
@@ -437,23 +583,26 @@ async def async_process_batch(batch_text, semaphore, retries=2):
         if os.getenv("GROQ_API_KEY"):
             try:
                 # Split only at completed transaction rows so multi-line descriptions are never cut in half
-                sub_batches = _split_preserving_transactions(batch_text, max_chars=2200)
+                sub_batches = _split_preserving_transactions(batch_text, max_chars=2800)
+                sub_sem = asyncio.Semaphore(3)
 
-                merged_txns = []
-                for idx, sub in enumerate(sub_batches, start=1):
-                    json_prompt = (
-                        "Extract EVERY SINGLE bank transaction row as valid JSON matching this exact schema:\n"
-                        "{\"transactions\": [{\"sl_no\": int, \"txn_date\": \"YYYY-MM-DD\", "
-                        "\"value_date\": \"YYYY-MM-DD\", \"description\": str, \"debit\": float, "
-                        "\"credit\": float, \"balance\": float, \"currency_code\": \"INR\", \"category\": \"Other\"}]}.\n"
-                        "Rules: Do NOT skip any row (include small charges, CGST/SGST, ATM, UPI). "
-                        "Map Withdrawal->debit, Deposit->credit (verify with running balance), "
-                        "carry forward missing dates, skip BALANCE FORWARD/TOTAL.\n\nText:\n"
-                        + sub
-                    )
-                    raw_json = await asyncio.to_thread(_groq_chat, json_prompt, 0, True)
-                    parsed = TransactionBatch.model_validate_json(_extract_json_object(raw_json))
-                    merged_txns.extend(parsed.transactions)
+                async def _extract_sub(sub_text: str):
+                    async with sub_sem:
+                        json_prompt = (
+                            "Extract EVERY SINGLE bank transaction row as valid JSON matching this exact schema:\n"
+                            "{\"transactions\": [{\"sl_no\": int, \"txn_date\": \"YYYY-MM-DD\", "
+                            "\"value_date\": \"YYYY-MM-DD\", \"description\": str, \"debit\": float, "
+                            "\"credit\": float, \"balance\": float, \"currency_code\": \"INR\", \"category\": \"Other\"}]}.\n"
+                            "Rules: Do NOT skip any row (include small charges, CGST/SGST, ATM, UPI). "
+                            "Map Withdrawal->debit, Deposit->credit (verify with running balance), "
+                            "carry forward missing dates, skip BALANCE FORWARD/TOTAL.\n\nText:\n"
+                            + sub_text
+                        )
+                        raw_json = await asyncio.to_thread(_groq_chat, json_prompt, 0, True)
+                        return TransactionBatch.model_validate_json(_extract_json_object(raw_json)).transactions
+
+                sub_results = await asyncio.gather(*[_extract_sub(s) for s in sub_batches])
+                merged_txns = [t for sublist in sub_results for t in sublist]
                 if merged_txns:
                     return merged_txns
             except Exception as ge:
@@ -1011,19 +1160,19 @@ def calculate_forecast(transactions):
 def get_forecast_insights(monthly_data, prediction):
     prompt = (
         f"Analyze these monthly totals:\n{monthly_data.to_string()}\n"
-        f"Prediction: ₹{prediction:,.2f}. Provide reasoning."
+        f"Prediction: ₹{prediction:,.2f}. Provide concise reasoning."
     )
-    try:
-        return _gemini_generate(prompt, schema=ForecastInsight, temperature=0)
-    except Exception:
-        if os.getenv("GROQ_API_KEY"):
+    if os.getenv("GROQ_API_KEY"):
+        try:
             json_prompt = (
-                f"{prompt}\n\nReturn JSON with keys: "
+                f"{prompt}\n\nReturn valid JSON with keys: "
                 "trend_analysis (str), risk_warnings (list of str), saving_tips (list of 3 str)."
             )
-            raw_json = _groq_chat(json_prompt, temperature=0, json_mode=True)
+            raw_json = _groq_chat(json_prompt, temperature=0, json_mode=True, max_tokens=450)
             return ForecastInsight.model_validate_json(raw_json)
-        raise
+        except Exception:
+            pass
+    return _gemini_generate(prompt, schema=ForecastInsight, temperature=0)
 
 
 def fast_intent(text: str):

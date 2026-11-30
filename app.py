@@ -372,6 +372,7 @@ elif current_page == " Full Audit Report":
                 )
                 st.session_state.report = report
                 st.session_state.pop("anomalies_text", None)
+                st.session_state.pop("forecast_insights", None)
 
                 # FIX BUG 5: Only run eval snapshot in EVAL_MODE (dev/testing).
                 # In production (Streamlit Cloud), EVAL_MODE is NOT set.
@@ -480,13 +481,9 @@ elif current_page == " Full Audit Report":
             if "anomalies_text" not in st.session_state:
                 with st.spinner("Scanning for anomalies…"):
                     try:
-                        # FIX BUG 2: Lazy import
-                        from modules.advicor import get_finance_advice
-                        st.session_state.anomalies_text = get_finance_advice(
-                            "List all suspicious, unusually large, or duplicate transactions as bullet points.",
-                            st.session_state.db,
-                        )
-                    except Exception as e:
+                        from modules.advicor import get_advisory_alerts
+                        st.session_state.anomalies_text = get_advisory_alerts(report, max_tokens=600)
+                    except Exception:
                         st.session_state.anomalies_text = "⚠️ AI Advisor is currently busy. Please click 'Generate Report' again in a minute to see security alerts."
 
             st.warning(st.session_state.anomalies_text)
@@ -701,9 +698,11 @@ elif current_page == " Spending Forecast":
             )
             st.plotly_chart(fig, use_container_width=True)
 
-            with st.spinner("AI Analysis…"):
-                insights = get_forecast_insights(monthly_df, pred_val)
-                render_ai_insight(f"<b>Trend Analysis:</b> {insights.trend_analysis}")
+            if "forecast_insights" not in st.session_state:
+                with st.spinner("AI Analysis…"):
+                    st.session_state.forecast_insights = get_forecast_insights(monthly_df, pred_val)
+            insights = st.session_state.forecast_insights
+            render_ai_insight(f"<b>Trend Analysis:</b> {insights.trend_analysis}")
     else:
         st.markdown("""
         <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;padding:3rem 2rem;text-align:center;">
