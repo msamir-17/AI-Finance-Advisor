@@ -336,12 +336,19 @@ if current_page == " Chat Advisor":
                     st.stop()
 
                 try:
-                    from modules.advicor import get_finance_advice
-                    first_page = st.session_state.get("first_page_text", "")
-                    response = get_finance_advice(active_prompt, st.session_state.db, first_page)
+                    from modules.query_router import get_cached_response, set_cached_response, try_python_engine
+                    file_key = st.session_state.get("last_uploaded_file", "default")
+                    response = get_cached_response(file_key, active_prompt)
+                    if response is None:
+                        response = try_python_engine(active_prompt, st.session_state)
+                    if response is None:
+                        from modules.advicor import get_finance_advice
+                        first_page = st.session_state.get("first_page_text", "")
+                        response = get_finance_advice(active_prompt, st.session_state.db, first_page)
                     response = strip_html_tags(response)
                     if not response.strip():
                         response = "I couldn't generate a response for that query. Please try rephrasing."
+                    set_cached_response(file_key, active_prompt, response)
                     st.markdown(response)
                     st.session_state.messages.append({"role": "assistant", "content": response})
                 except Exception as e:
