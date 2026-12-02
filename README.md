@@ -167,6 +167,26 @@ All benchmarks measured on Python 3.12:
 
 ---
 
+### LLM Token, Latency & Accuracy Optimization (Before vs. After)
+
+Measured end-to-end on a 4-page multi-month bank statement (`Bank_statement_AI_Finanace.pdf`, 51 transactions):
+
+| Feature / Operation | BEFORE | AFTER | Improvement |
+| :--- | :--- | :--- | :--- |
+| **PDF Audit Extraction** | `125.89s` · `18,895` tokens *(5 calls)* | **`6.97s`** · **`1,414` tokens** *(1 header call + `5.8ms` deterministic parser)* | **94.5% faster · 92.5% fewer tokens** |
+| **Financial Advisory Alerts** | `44.54s` · `10,683` tokens *(2 calls, 14k raw text)* | **`1.62s`** · **`803` tokens** *(1 call, compact summary + `max_tokens=600`)* | **96.4% faster · 92.5% fewer tokens** |
+| **Spending Forecast Insights** | `306.68s` · `584` tokens *(SDK retry hangs)* | **`1.36s`** · **`336` tokens** *(10s timeout + Groq fast path + `session_state` cache)* | **99.6% faster · 42.5% fewer tokens** |
+| **Deterministic Chat Queries** | `3.52s` · `5,560` tokens *(LLM arithmetic errors)* | **`~50ms`** · **`0` tokens** *(Query Router + Python/Pandas engine + response cache)* | **100% exact math · 0 tokens** |
+| **RAG Chatbot (30-query eval)** | `48,466` input tokens *(Top-5, `27.3%` ret. precision)* | **`30,732` input tokens** *(Top-3 + transaction-safe `chunk=400`, `37.8%` ret. precision)* | **36.6% fewer tokens** |
+| **Balance Reconciliation** | Loose `0.5%` tolerance + debit/credit sign flips | **Strict `₹1.00` tolerance** + running-balance sign check (`₹116,149.46` exact) | **100% exact (`0.00` diff)** |
+
+**Key Techniques Implemented:**
+- **Deterministic Fast-Path (`_try_parse_statement_deterministic`):** Parses standard digital statements in `5.8ms` (`0` LLM tokens) and verifies `opening + credits - debits == closing` within `₹1.00`, falling back to parallel LLM extraction only for unstructured/scanned PDFs.
+- **Intelligent Query Router & Response Cache (`modules/query_router.py`):** Routes deterministic queries (monthly totals, category spend, top expenses, account metadata) to Python/Pandas and caches repeated questions.
+- **API Resilience & Fallback (`modules/advicor.py`):** Explicit HTTP timeouts, `503` exponential backoff + jitter, `429` circuit breaker, cached Groq model list, and unclosed JSON repair.
+
+---
+
 ## 🛠️ Tech Stack
 
 - **Core & Runtime:** Python 3.12, Streamlit
