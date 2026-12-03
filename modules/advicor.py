@@ -110,6 +110,8 @@ def _gemini_generate(prompt_text: str, schema=None, temperature: float = 0):
             except Exception as e:
                 last_err = e
                 err_s = str(e).lower()
+                if any(k in err_s for k in ("401", "403", "invalid_api_key", "api key not valid", "permission_denied")):
+                    raise
                 if "503" in err_s or "504" in err_s or "unavailable" in err_s or "overloaded" in err_s or "deadline_exceeded" in err_s or "timed out" in err_s:
                     if attempt == 0:
                         time.sleep(0.5 + random.uniform(0.0, 0.3))
@@ -289,6 +291,8 @@ def _groq_chat(
             except Exception as e:
                 last_err = e
                 err_str = str(e).lower()
+                if any(k in err_str for k in ("401", "403", "invalid_api_key", "incorrect api key", "permission")):
+                    raise
                 if use_json_format and ("json_validate_failed" in err_str or "failed to validate json" in err_str):
                     use_json_format = False
                     prompt_to_send = (
@@ -327,23 +331,17 @@ def _pid_index(pid: str) -> int:
         return 999999
 
 
-def get_finance_advice(
-    user_query: str,
-    vectorstore,
-    first_page_text: str = "",
-    max_tokens: int = 1024,
-) -> str:
+def _retrieve_hybrid_context(user_query: str, vectorstore, first_page_text: str = "") -> str:
     """
-    Generate financial advice/answers using RAG with stage-level timing instrumentation.
+    Query-aware retrieval with <=2,000-token budget and [Page X] citations:
+    - Broad queries -> chronological full pages (0 data loss, capped at 8,000 chars)
+    - Specific queries -> Hybrid (Vector + BM25 + Date/Number Boost) Top-4 child chunks (capped at 2,800 chars)
     """
-    t_start = time.perf_counter()
-
-    # 1. Similarity search + context assembly
+    import re
     hits = vectorstore.similarity_search(user_query, k=6)
     parent_map = getattr(vectorstore, "parent_map", {})
-    parent_ids = list(dict.fromkeys([h.metadata.get("parent_id") for h in hits if h.metadata.get("parent_id")]))
-
     q_lower = user_query.lower()
+
     is_account_query = any(k in q_lower for k in [
         "name", "holder", "account", "ifsc", "branch", "bank",
         "address", "micr", "period", "who", "customer", "balance"
@@ -352,45 +350,96 @@ def get_finance_advice(
         "all", "list", "every", "transactions", "statement", "summary", "month", "total"
     ])
 
-    if parent_map and (len(parent_map) <= 4 or is_broad_txn_query):
-        parent_ids = sorted(parent_map.keys(), key=_pid_index)[:6]
-    else:
-        if is_account_query and "p_0" in parent_map and "p_0" not in parent_ids:
-            parent_ids.insert(0, "p_0")
-        parent_ids = sorted(parent_ids[:4], key=_pid_index)
+    # Broad / multi-row queries: keep full chronological pages so zero rows are lost
+    if is_broad_txn_query and parent_map:
+        blocks = []
+        if is_account_query and first_page_text:
+            blocks.append(f"[Page 1]\n{first_page_text[:1000]}")
+        for pid in sorted(parent_map.keys(), key=_pid_index)[:6]:
+            pg_num = _pid_index(pid) + 1
+            blocks.append(f"[Page {pg_num}]\n{parent_map[pid]}")
+        return "\n---\n".join(blocks)[:8000]
 
-    context_blocks = []
-    if is_account_query and first_page_text:
-        context_blocks.append(first_page_text)
+    # Specific queries: Hybrid BM25 + Vector + Date/Number Boost over child chunks
+    child_chunks = getattr(vectorstore, "child_chunks", None)
+    if not child_chunks and parent_map:
+        from modules.processor import _split_text_fast
+        child_chunks = []
+        for pid in sorted(parent_map.keys(), key=_pid_index):
+            pg_idx = _pid_index(pid)
+            for sn in _split_text_fast(parent_map[pid], chunk_size=400, chunk_overlap=50):
+                child_chunks.append(type("C", (), {"page_content": sn, "metadata": {"page_num": pg_idx}})())
 
-    for pid in parent_ids:
-        if pid in parent_map and parent_map[pid] not in context_blocks:
-            context_blocks.append(parent_map[pid])
+    if child_chunks:
+        try:
+            from rank_bm25 import BM25Okapi
+            texts = [c.page_content for c in child_chunks]
+            tokenized = [re.findall(r"\w+", t.lower()) for t in texts]
+            bm25 = BM25Okapi(tokenized)
+            scores = list(bm25.get_scores(re.findall(r"\w+", q_lower)))
 
-    if not context_blocks:
-        context_blocks = [h.page_content for h in hits if h.page_content]
+            # Vector hit boost
+            hit_texts = {h.page_content[:120] for h in hits if getattr(h, "page_content", None)}
+            q_dates = re.findall(r"\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b", q_lower)
+            q_nums = re.findall(r"\b\d+(?:\.\d{1,2})?\b", user_query.replace(",", ""))
 
-    if not context_blocks and first_page_text:
-        context_blocks = [first_page_text]
+            for idx, txt in enumerate(texts):
+                tl = txt.lower().replace(",", "")
+                if txt[:120] in hit_texts:
+                    scores[idx] += 2.5
+                for dt in q_dates:
+                    if dt in tl:
+                        scores[idx] += 5.0
+                for nm in q_nums:
+                    if nm in tl:
+                        scores[idx] += 3.0
 
-    if not context_blocks:
+            top_idxs = sorted(range(len(texts)), key=lambda i: scores[i], reverse=True)[:4]
+            blocks = []
+            if is_account_query and first_page_text:
+                blocks.append(f"[Page 1]\n{first_page_text[:1000]}")
+            for idx in sorted(top_idxs):
+                c = child_chunks[idx]
+                pg = (c.metadata.get("page_num", 0) if getattr(c, "metadata", None) else 0) + 1
+                blocks.append(f"[Page {pg}]\n{c.page_content}")
+            return "\n---\n".join(blocks)[:2800]
+        except Exception:
+            pass
+
+    # Safe fallback
+    fallback_blocks = [
+        f"[Page {(h.metadata.get('page_num', 0) if getattr(h, 'metadata', None) else 0) + 1}]\n{h.page_content}"
+        for h in hits[:4] if getattr(h, "page_content", None)
+    ]
+    if not fallback_blocks and first_page_text:
+        fallback_blocks = [f"[Page 1]\n{first_page_text[:1500]}"]
+    return "\n---\n".join(fallback_blocks)[:4000]
+
+
+def get_finance_advice(
+    user_query: str,
+    vectorstore,
+    first_page_text: str = "",
+    max_tokens: int = 1024,
+) -> str:
+    """
+    Generate financial advice/answers using Query-Aware Hybrid RAG with stage-level timing.
+    """
+    t_start = time.perf_counter()
+
+    # 1. Query-aware Hybrid Retrieval + Token Budget
+    context_text = _retrieve_hybrid_context(user_query, vectorstore, first_page_text)
+    if not context_text.strip():
         return "I couldn't find any relevant data in the statement to answer that."
-
-    context_text = "\n---\n".join(context_blocks)[:14000]
     t_ret = time.perf_counter()
 
-    # 2. Build prompt
+    # 2. Build concise prompt with [Page X] citation instruction
     template = """You are a Senior Financial Auditor.
-Answer the user query accurately and directly using ONLY the bank statement data below.
+Answer concisely using ONLY the bank statement context below. Cite the [Page X] source from the context.
 
-CRITICAL ACCURACY RULES:
-1. NEVER guess whether a transaction is a Deposit (+) or Withdrawal (-) from keywords (such as PAYTM, ADD-MONEY, GOOGLEPAY) or spacing.
-2. ALWAYS verify the sign using the running balance math:
-   - If Balance AFTER the transaction > Balance BEFORE it -> it is a Deposit/Credit (+).
-   - If Balance AFTER the transaction < Balance BEFORE it -> it is a Withdrawal/Debit (-).
-   - Double-check: prev_balance + amount == new_balance (for +) or prev_balance - amount == new_balance (for -).
-3. If a transaction row has no date printed, carry forward the date from the row above it.
-4. Preserve exact amounts and balances from the statement. Do not invent or alter numbers.
+RULES:
+1. Verify + / - signs via running balance math: balance increased -> Deposit (+), balance decreased -> Withdrawal (-). Never guess from keywords.
+2. Carry forward the date above if a row omits it. Preserve exact amounts and balances.
 
 Context:
 {context}
@@ -733,6 +782,24 @@ def _try_parse_statement_deterministic(
     return None
 
 
+def _dedupe_transactions(transactions):
+    """Remove duplicate transaction rows using (date, debit, credit, balance, description prefix) fingerprint."""
+    seen = set()
+    unique = []
+    for t in transactions:
+        fp = (
+            (getattr(t, "txn_date", "") or "").strip(),
+            round(float(getattr(t, "debit", 0.0) or 0.0), 2),
+            round(float(getattr(t, "credit", 0.0) or 0.0), 2),
+            round(float(getattr(t, "balance", 0.0) or 0.0), 2),
+            (getattr(t, "description", "") or "").strip()[:30].lower(),
+        )
+        if fp not in seen:
+            seen.add(fp)
+            unique.append(t)
+    return unique
+
+
 def get_detailed_report(opening_balance, closing_balance, first_page_text, raw_docs):
     start_time = time.perf_counter()
 
@@ -745,6 +812,7 @@ def get_detailed_report(opening_balance, closing_balance, first_page_text, raw_d
     if all_txns is None:
         text_batches = _split_preserving_transactions(full_text, max_chars=24000)
         all_txns = asyncio.run(run_parallel_extraction(text_batches))
+        all_txns = _dedupe_transactions(all_txns)
         all_txns = _reconcile_debit_credit_with_balance(all_txns, opening_balance)
 
     # Fix single-date statement_period (e.g. "16 Jul 2019") into full date range

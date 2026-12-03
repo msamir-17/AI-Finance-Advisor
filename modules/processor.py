@@ -298,8 +298,9 @@ def process_pdf_to_memory(pdf_path: str):
             embedding=embeddings,
             collection_name=f"stmt_{file_hash[:16]}"
         )
-        # Attach in-memory parent_map for instant, crash-free parent context retrieval
+        # Attach in-memory parent_map and child_chunks for instant Hybrid RAG retrieval
         vector_db.parent_map = parent_map
+        vector_db.child_chunks = child_chunks
 
         # 6. Extract metadata for UI
         first_page_text = docs[0].page_content[:2500]
