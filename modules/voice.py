@@ -66,13 +66,15 @@ def classify_intent(transcript: str):
 
 
 def normalize_transcript(text: str) -> str:
-    t = text.lower()
+    t = text.lower().strip()
 
-    if any(w in t for w in ["forecast", "future", "trend", "power"]):
+    if any(w in t for w in ["audit", "odit", "autid", "edit report", "added report", "full report", "statement analysis"]):
+        return "generate audit report"
+    if any(w in t for w in ["forecast", "future", "trend", "predict"]):
         return "show forecast"
-    if any(w in t for w in ["budget", "fun budget"]):
+    if any(w in t for w in ["budget", "planner", "spending limit"]):
         return "open budget"
-    if any(w in t for w in ["report", "audit"]):
+    if "report" in t:
         return "generate audit report"
 
     return text

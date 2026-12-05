@@ -136,11 +136,11 @@ CORE_CATS = ["Food & Dining", "Travel & Transport", "Shopping", "Utilities & Bil
 
 def route_intent(text: str) -> int:
     t = text.lower()
-    if any(w in t for w in ["audit","full report","generate report","statement analysis","transaction"]):
+    if any(w in t for w in ["audit", "odit", "autid", "edit report", "full report", "generate report", "statement analysis", "report"]):
         return 1
-    if any(w in t for w in ["budget","goal","planner","spending limit"]):
+    if any(w in t for w in ["budget", "goal", "planner", "spending limit"]):
         return 2
-    if any(w in t for w in ["forecast","predict","next month","future","trend","projection"]):
+    if any(w in t for w in ["forecast", "predict", "next month", "future", "trend", "projection"]):
         return 3
     return 0
 
