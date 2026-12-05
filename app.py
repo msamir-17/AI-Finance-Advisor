@@ -288,6 +288,8 @@ if st.session_state.ready and voice_file:
             st.session_state.voice_label  = TABS[tab_idx].split(" ", 1)[1]
             st.toast(f"🚀 {TABS[tab_idx]}", icon="🎙️")
 
+            if tab_idx == 1 and any(w in transcript.lower() for w in ("generate", "audit", "report")):
+                st.session_state.auto_generate_audit = True
             if tab_idx == 0 and not is_nav:
                 st.session_state.pending_voice = transcript
                 st.session_state.voice_label   = "Sending to Chat…"
@@ -368,7 +370,7 @@ elif current_page == " Full Audit Report":
     if "report" in st.session_state:
         st.markdown("<div style='background:var(--green-subtle);border:1px solid var(--green);border-radius:12px;padding:12px 16px;font-size:13px;color:var(--green);font-weight:600;margin-bottom:1rem;'>✅ Report already generated. Click below to regenerate.</div>", unsafe_allow_html=True)
 
-    if st.button("🔍 Generate Full Audit Report", type="primary"):
+    if st.button("🔍 Generate Full Audit Report", type="primary") or st.session_state.pop("auto_generate_audit", False):
         try:
             with st.spinner("Extracting every detail… this may take 30–60 seconds."):
                 # FIX BUG 2: Lazy import of advicor
